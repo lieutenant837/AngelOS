@@ -1,0 +1,179 @@
+[2J[H
+[2;26H[36mLimine 12.11.1 (x86-64, BIOS)[0m
+
+
+
+[12;1H                            [7m AngelOS - HaloRoot 0.1 [27m
+[4;22H[32mARROWS[0m Select    [32mENTER[0m Boot    [32mE[0m Edit[6;34H[32mB[0m Blank Entry[13;1H
+
+[23;26H[2K[32mBooting automatically in [92m3[32m...[0m[23;26H[2K[32mBooting automatically in [92m2[32m...[0m[23;26H[2K[32mBooting automatically in [92m1[32m...[0m[2J[Hlimine: Loading executable `boot():/boot/haloroot.elf`...
+
+====================================
+             AngelOS                
+====================================
+[HaloRoot] Kernel entry reached.
+[OK] Boot protocol initialized.
+[OK] Architecture: x86-64.
+[OK] Kernel: HaloRoot 1.6.
+[OK] Serial output initialized.
+
+[INTERRUPTS] Initializing IDT...
+[INTERRUPTS] IDT installed successfully.
+[INTERRUPTS] 32 CPU exception handlers installed.
+[INTERRUPTS] 16 hardware IRQ handlers available.
+
+Welcome to AngelOS.
+HaloRoot is alive!
+
+[MEMORY] Memory map received.
+[MEMORY] Kernel physical start: 0x000000001FF0D000
+[MEMORY] Kernel physical end:   0x000000001FF9A2D0
+[PMM] Physical memory manager initialized.
+
+========== MEMORY STATISTICS ==========
+[PMM] Total managed pages: 0x000000000001FDDA
+[PMM] Used pages:          0x0000000000000000
+[PMM] Free pages:          0x000000000001FDDA
+[PMM] Allocation count:    0x0000000000000000
+[PMM] Release count:       0x0000000000000000
+=======================================
+
+[PMM] Allocated physical page at: 0x0000000000100000
+[PMM] Page successfully released.
+[PMM] Kernel page reservation verified.
+[PMM] Kernel page is outside managed memory.
+
+========== VIRTUAL MEMORY ==========
+[VMM] HHDM offset: 0xFFFF800000000000
+[VMM] Active PML4 physical address: 0x000000001FEF3000
+[VMM] Paging environment detected.
+====================================
+[GRAPHICS] Framebuffer initialized.
+[GRAPHICS] Resolution: 1280 x 800
+
+========== KERNEL HEAP =============
+[HEAP] Kernel heap initialized.
+[HEAP] Memory read/write test passed.
+[HEAP] kcalloc test passed.
+[HEAP] krealloc test passed.
+[HEAP] kfree test passed.
+
+[HEAP] Heap pages: 0x0000000000000001
+[HEAP] Free blocks: 0x0000000000000001
+====================================
+
+[OK] HaloRoot 1.5 memory tests complete.
+
+[FILESYSTEM] Initializing RAM filesystem...
+[FILESYSTEM] RAM filesystem initialized.
+[FILESYSTEM] Root directory ready.
+
+[ATA] Probing legacy IDE channels...
+[ATA] Detected disks: 1
+
+[RTC] Initializing hardware clock...
+[RTC] Hardware clock initialized.
+
+========== HARDWARE INTERRUPTS ==========
+[PIC] Master PIC remapped to vector 32.
+[PIC] Slave PIC remapped to vector 40.
+
+[PIT] Initializing system timer...
+[PIT] Timer configured at 100 Hz.
+
+[KEYBOARD] Initializing keyboard driver...
+[KEYBOARD] IRQ1 handler registered.
+[PIC] Timer IRQ0 enabled.
+[PIC] Keyboard IRQ1 enabled.
+
+[OK] Hardware interrupt handlers installed.
+[HALOROOT] Interrupts enabled.
+[HALOROOT] System timer running.
+
+[PCI] Enumerating PCI devices...
+[PCI] Detected devices: 6
+[2J[H====================================
+          AngelOS Shell 1.6         
+====================================
+Welcome to AngelOS!
+Type 'help' to see available commands.
+
+angel> angel> n[Kangel> [Kangel> w[Kangel> wo[Kangel> wow[K
+
+Unknown command: wow
+Type 'help' to see available commands.
+
+angel> angel> h[Kangel> hw[Kangel> h[Kangel> he[Kangel> hel[Kangel> help[K
+
+========== AngelOS Shell 1.6 ==========
+
+help       - Show available commands
+clear      - Clear terminal
+info       - System information
+version    - Show version
+uptime     - Show system uptime
+date       - Show hardware date
+time       - Show hardware time
+memory     - Show memory statistics
+echo       - Print text
+alias      - Create/list aliases
+unalias    - Remove an alias
+reboot     - Restart AngelOS
+shutdown   - Shut down using ACPI
+pci      - List detected PCI devices
+
+Filesystem commands:
+crdir <name>        - Create a directory
+list                - List current directory
+sdir <path>         - Change directory
+crf <name>          - Create a file
+src <name>          - Display file contents
+write <name> <text> - Write text to a file
+rm <name>           - Remove file or empty directory
+pwd                 - Show current directory
+
+Disk commands:
+disk                 - List detected ATA disks
+diskread <dev> <lba> - Read and hex-dump one sector
+
+Keyboard shortcuts:
+UP/DOWN    - Command history
+LEFT/RIGHT - Move cursor
+HOME/END   - Move to line beginning/end
+DELETE     - Delete character
+TAB        - Complete command
+
+========================================
+
+angel> angel> c[Kangel> cr[Kangel> crd[Kangel> crdi[Kangel> crdir[Kangel> crdir [Kangel> crdir b[Kangel> crdir bi[Kangel> crdir big[Kangel> crdir bige[Kangel> crdir big[K
+
+[FS] Directory created: big
+
+angel> angel> s[Kangel> sd[Kangel> sdi[Kangel> sdir[Kangel> sdir [Kangel> sdir b[Kangel> sdir bi[Kangel> sdir big[K
+
+[FS] Current directory changed.
+
+angel> angel> c[Kangel> cr[Kangel> crf[Kangel> crf [Kangel> crf h[Kangel> crf he[Kangel> crf hel[Kangel> crf hell[Kangel> crf hello[Kangel> crf hello.[Kangel> crf hello.t[Kangel> crf hello.tx[Kangel> crf hello.txt[Kangel> crf hello.tx[Kangel> crf hello.t[Kangel> crf hello.[Kangel> crf hello[Kangel> crf hell[Kangel> crf hel[Kangel> crf he[Kangel> crf h[Kangel> crf [Kangel> crf[Kangel> cr[Kangel> c[Kangel> [Kangel> w[Kangel> wr[Kangel> wri[Kangel> writ[Kangel> write[Kangel> write [Kangel> write h[Kangel> write he[Kangel> write hel[Kangel> write hell[Kangel> write hello[Kangel> write hello.[Kangel> write hello.t[Kangel> write hello.tx[Kangel> write hello.txt[Kangel> write hello.txt [Kangel> write hello.txt "[Kangel> write hello.txt ""[K[1Dangel> write hello.txt "h"[K[1Dangel> write hello.txt "he"[K[1Dangel> write hello.txt "hel"[K[1Dangel> write hello.txt "hell"[K[1Dangel> write hello.txt "hello"[K[1Dangel> write hello.txt "hello "[K[1Dangel> write hello.txt "hello w"[K[1Dangel> write hello.txt "hello wo"[K[1Dangel> write hello.txt "hello wor"[K[1Dangel> write hello.txt "hello worl"[K[1Dangel> write hello.txt "hello world"[K[1D
+
+[FS] Could not write to file.
+[FS] Check that the file exists and the content fits.
+
+angel> angel> [Kangel> [Kangel> e[Kangel> [Kangel> e[Kangel> eh[Kangel> ehf[K
+
+Unknown command: ehf
+Type 'help' to see available commands.
+
+angel> angel> s[Kangel> sh[Kangel> shu[Kangel> shut[Kangel> shutd[Kangel> shutdo[Kangel> shutdow[Kangel> shutdown[K
+
+[ACPI] Searching for ACPI firmware tables...
+[ACPI] Limine RSDP physical address: 0x00000000000F5290
+[ACPI] RSDP validated successfully.
+[ACPI] RSDP found.
+[ACPI] FADT found.
+[ACPI] DSDT found and checksum verified.
+[ACPI] S5 sleep types found.
+[ACPI] Sleep type A: 0
+[ACPI] Sleep type B: 0
+[ACPI] PM1 control registers found.
+[ACPI] ACPI mode enabled.
+[ACPI] Requesting S5 soft-off...

@@ -1,0 +1,133 @@
+[2J[H
+[2;26H[36mLimine 12.11.1 (x86-64, BIOS)[0m
+
+
+
+[12;1H                            [7m AngelOS - HaloRoot 0.1 [27m
+[4;22H[32mARROWS[0m Select    [32mENTER[0m Boot    [32mE[0m Edit[6;34H[32mB[0m Blank Entry[13;1H
+
+[23;26H[2K[32mBooting automatically in [92m3[32m...[0m[23;26H[2K[32mBooting automatically in [92m2[32m...[0m[23;26H[2K[32mBooting automatically in [92m1[32m...[0m[2J[Hlimine: Loading executable `boot():/boot/haloroot.elf`...
+
+====================================
+             AngelOS                
+====================================
+[HaloRoot] Kernel entry reached.
+[OK] Boot protocol initialized.
+[OK] Architecture: x86-64.
+[OK] Kernel: HaloRoot 1.6.
+[OK] Serial output initialized.
+
+========== CPU SEGMENTATION ==========
+[GDT] Initializing Global Descriptor Table...
+[GDT] Global Descriptor Table installed.
+[GDT] Kernel code segment: 0x08
+[GDT] Kernel data segment: 0x10
+[GDT] User data segment:   0x1B
+[GDT] User code segment:   0x23
+[TSS] Task State Segment loaded.
+[TSS] Ring 0 stack: 0xFFFFFFFF80188DF0
+[TSS] Double-fault IST1 stack: 0xFFFFFFFF80184DF0
+[GDT] Segmentation initialized successfully.
+
+[INTERRUPTS] Initializing IDT...
+[INTERRUPTS] IDT installed successfully.
+[INTERRUPTS] 32 CPU exception handlers installed.
+[INTERRUPTS] 16 hardware IRQ handlers available.
+
+Welcome to AngelOS.
+HaloRoot is alive!
+
+[MEMORY] Memory map received.
+[MEMORY] Kernel physical start: 0x000000001FDF5000
+[MEMORY] Kernel physical end:   0x000000001FF93530
+[PMM] Physical memory manager initialized.
+
+========== MEMORY STATISTICS ==========
+[PMM] Total managed pages: 0x000000000001FCC2
+[PMM] Used pages:          0x0000000000000000
+[PMM] Free pages:          0x000000000001FCC2
+[PMM] Allocation count:    0x0000000000000000
+[PMM] Release count:       0x0000000000000000
+=======================================
+
+[PMM] Allocated physical page at: 0x0000000000100000
+[PMM] Page successfully released.
+[PMM] Kernel page reservation verified.
+[PMM] Kernel page is outside managed memory.
+
+========== VIRTUAL MEMORY ==========
+[VMM] HHDM offset: 0xFFFF800000000000
+[VMM] Active PML4 physical address: 0x000000001FDDB000
+[VMM] Paging environment detected.
+====================================
+[VMM] Address-space test PASSED.
+[GRAPHICS] Framebuffer initialized.
+[GRAPHICS] Resolution: 1280 x 800
+
+========== KERNEL HEAP =============
+[HEAP] Kernel heap initialized.
+
+========== PROCESS MANAGER ==========
+[PROCESS] Initializing process manager...
+[PROCESS] Process manager initialized.
+[PROCESS] Running process self-test...
+[PROCESS] Process creation test passed.
+[PROCESS] Address-space isolation test passed.
+[PROCESS] Kernel stack allocation test passed.
+[PROCESS] Process destruction test passed.
+[PROCESS] All process tests PASSED.
+=====================================
+
+========== SCHEDULER ==============
+[SCHED] Scheduler initialized.
+==================================
+[HEAP] Memory read/write test passed.
+[HEAP] kcalloc test passed.
+[HEAP] krealloc test passed.
+[HEAP] kfree test passed.
+
+[HEAP] Heap pages: 0x0000000000000001
+[HEAP] Free blocks: 0x0000000000000001
+====================================
+
+[OK] HaloRoot 1.5 memory tests complete.
+
+[FILESYSTEM] Initializing RAM filesystem...
+[FILESYSTEM] RAM filesystem initialized.
+[FILESYSTEM] Root directory ready.
+
+[ATA] Probing legacy IDE channels...
+[ATA] Detected disks: 1
+
+[RTC] Initializing hardware clock...
+[RTC] Hardware clock initialized.
+
+========== HARDWARE INTERRUPTS ==========
+[PIC] Master PIC remapped to vector 32.
+[PIC] Slave PIC remapped to vector 40.
+
+[PIT] Initializing system timer...
+[PIT] Timer configured at 100 Hz.
+
+[KEYBOARD] Initializing keyboard driver...
+
+[MOUSE] Initializing PS/2 mouse...
+[MOUSE] PS/2 mouse initialized.
+[MOUSE] IRQ12 enabled.
+[KEYBOARD] IRQ1 handler registered.
+[PIC] Timer IRQ0 enabled.
+[PIC] Keyboard IRQ1 enabled.
+
+[OK] Hardware interrupt handlers installed.
+[HALOROOT] Interrupts enabled.
+[HALOROOT] System timer running.
+
+[PCI] Enumerating PCI devices...
+[PCI] Detected devices: 6
+[2J[H====================================
+          AngelOS Shell 1.6         
+====================================
+Welcome to AngelOS!
+Type 'help' to see available commands.
+
+angel> 
