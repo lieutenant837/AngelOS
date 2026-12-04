@@ -849,49 +849,76 @@ static int shell_parse_arguments(
     int capacity
 )
 {
+    if (!text || !argv || capacity <= 0)
+        return 0;
+
     int argc = 0;
     char *read = text;
     char *write = text;
 
-    while (*read && argc < capacity) {
+    while (*read && argc < capacity)
+    {
+        /* Skip whitespace */
         while (*read == ' ' || *read == '\t')
             read++;
 
         if (!*read)
             break;
 
+        /* Start a new argument */
         argv[argc++] = write;
 
         char quote = 0;
 
-        while (*read) {
-            char c = *read++;
+        while (*read)
+        {
+            char c = *read;
 
-            if (quote) {
-                if (c == quote) {
+            /* Handle quoted arguments */
+            if (quote)
+            {
+                read++;
+
+                if (c == quote)
+                {
                     quote = 0;
-                } else if (c == '\\' && *read == quote) {
+                }
+                else if (c == '\\' && *read == quote)
+                {
                     *write++ = *read++;
-                } else {
+                }
+                else
+                {
                     *write++ = c;
                 }
-            } else if (c == '"' || c == '\'') {
+            }
+            /* Start quoted section */
+            else if (c == '"' || c == '\'')
+            {
                 quote = c;
-            } else if (c == ' ' || c == '\t') {
+                read++;
+            }
+            /* End of argument */
+            else if (c == ' ' || c == '\t')
+            {
+                read++;
                 break;
-            } else {
+            }
+            /* Normal character */
+            else
+            {
                 *write++ = c;
+                read++;
             }
         }
 
-        while (*read == ' ' || *read == '\t')
-            read++;
-
+        /* Null-terminate argument */
         *write++ = '\0';
     }
 
     return argc;
 }
+
 
 /* =========================================
    FILESYSTEM COMMANDS
