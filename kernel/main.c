@@ -2686,124 +2686,113 @@ static void shell_dispatch(int argc, char *argv[])
 
     else if (shell_equals(argv[0], "net")) {
 
-        if (!net_is_initialized()) {
-            serial_write("[NET] Network stack is not initialized.\n");
+    if (argc < 2) {
+        serial_write("\nNetwork commands:\n");
+        serial_write("  net info   - Show network configuration\n");
+        serial_write("  net stats  - Show network statistics\n");
+        serial_write("  net arp    - Resolve the default gateway MAC\n");
+        serial_write("  net hw     - Show RTL8139 hardware registers\n");
+        serial_write("  net poll   - Poll the receive ring\n\n");
+    }
+
+    else if (!net_is_initialized()) {
+        serial_write("[NET] Network stack is not initialized.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+    }
+
+    else if (shell_equals(argv[1], "info")) {
+        serial_write("\n========== NETWORK INFORMATION ==========\n");
+
+        serial_write("Interface:       RTL8139\n");
+        serial_write("Stack:           INITIALIZED\n");
+
+        serial_write("IPv4 Address:    ");
+        shell_print_ipv4(ipv4_get_local_ip());
+        serial_write("\n");
+
+        serial_write("Subnet Mask:     255.255.255.0\n");
+
+        serial_write("Default Gateway: ");
+        shell_print_ipv4(ipv4_get_gateway_ip());
+        serial_write("\n");
+
+        serial_write("DNS Server:      Not configured\n");
+        serial_write("Configuration:   Static\n");
+
+        serial_write("==========================================\n\n");
+    }
+
+    else if (shell_equals(argv[1], "arp")) {
+        if (net_arp_gateway()) {
+            serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
+        } else {
+            serial_write("[NET] Could not send gateway ARP request.\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        }
-
-        else if (argc >= 2 && shell_equals(argv[1], "info")) {
-            serial_write("\n========== NETWORK INFORMATION ==========\n");
-
-            serial_write("Interface:       RTL8139\n");
-            serial_write("Stack:           INITIALIZED\n");
-
-            serial_write("IPv4 Address:    ");
-            shell_print_ipv4(ipv4_get_local_ip());
-            serial_write("\n");
-
-            serial_write("Subnet Mask:     255.255.255.0\n");
-
-            serial_write("Default Gateway: ");
-            shell_print_ipv4(ipv4_get_gateway_ip());
-            serial_write("\n");
-
-            serial_write("DNS Server:      Not configured\n");
-            serial_write("Configuration:   Static\n");
-
-            serial_write("==========================================\n\n");
-        }
-
-        else if (argc >= 2 && shell_equals(argv[1], "arp")) {
-            if (net_arp_gateway()) {
-                serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
-            } else {
-                serial_write("[NET] Could not send gateway ARP request.\n");
-                shell_last_status = SHELL_STATUS_FAILURE;
-            }
-        }
-
-        else if (argc >= 2 && shell_equals(argv[1], "stats")) {
-            serial_write("\n========== NETWORK STATISTICS ==========\n");
-
-            serial_write("Received Ethernet frames: ");
-            serial_write_number(ethernet_get_rx_count());
-            serial_write("\n");
-
-            serial_write("Transmitted Ethernet frames: ");
-            serial_write_number(ethernet_get_tx_count());
-            serial_write("\n");
-
-            serial_write("ARP cache entries: ");
-            serial_write_number(net_get_arp_count());
-            serial_write("\n");
-
-            serial_write("========================================\n\n");
-        }
-
-        else if (argc >= 2 && shell_equals(argv[1], "hw")) {
-            serial_write("\n========== RTL8139 HARDWARE ==========\n");
-
-            serial_write("Command Register: ");
-            serial_write_number(rtl8139_debug_cr());
-            serial_write("\n");
-
-            serial_write("Current Buffer: ");
-            serial_write_number(rtl8139_debug_cbr());
-            serial_write("\n");
-
-            serial_write("Read Pointer: ");
-            serial_write_number(rtl8139_debug_capr());
-            serial_write("\n");
-
-            serial_write("Interrupt Status: ");
-            serial_write_number(rtl8139_debug_isr());
-            serial_write("\n");
-
-            serial_write("Receive Configuration: ");
-            serial_write_number(rtl8139_debug_rcr());
-            serial_write("\n");
-
-            serial_write("RX Ring Offset: ");
-            serial_write_number(rtl8139_debug_rx_offset());
-            serial_write("\n");
-
-            serial_write("RX Ring First 8 Bytes:\n");
-
-            for (uint16_t i = 0; i < 8; i++) {
-                serial_write_number(rtl8139_debug_rx_byte(i));
-                serial_write(" ");
-            }
-
-            serial_write("\nLast Receive Result: ");
-            serial_write_number(rtl8139_debug_last_receive_result());
-
-            serial_write("\n======================================\n\n");
-        }
-
-        else if (argc >= 2 && shell_equals(argv[1], "poll")) {
-            serial_write("[NET] Polling receive ring...\n");
-
-            net_poll();
-
-            serial_write("RX Ring Offset: ");
-            serial_write_number(rtl8139_debug_rx_offset());
-            serial_write("\n");
-
-            serial_write("Received frames: ");
-            serial_write_number(ethernet_get_rx_count());
-            serial_write("\n");
-        }
-
-        else {
-            serial_write("\nNetwork commands:\n");
-            serial_write("  net info   - Show network configuration\n");
-            serial_write("  net stats  - Show network statistics\n");
-            serial_write("  net arp    - Resolve the default gateway MAC\n");
-            serial_write("  net hw     - Show RTL8139 hardware registers\n");
-            serial_write("  net poll   - Poll the receive ring for new frames\n\n");
         }
     }
 
+    else if (shell_equals(argv[1], "stats")) {
+        serial_write("========== NETWORK STATISTICS ==========\n");
+
+        serial_write("Received Ethernet frames: ");
+        serial_write_number(ethernet_get_rx_count());
+        serial_write("\n");
+
+        serial_write("Transmitted Ethernet frames: ");
+        serial_write_number(ethernet_get_tx_count());
+        serial_write("\n");
+
+        serial_write("ARP cache entries: ");
+        serial_write_number(net_get_arp_count());
+        serial_write("\n");
+
+        serial_write("========================================\n");
+    }
+
+    else if (shell_equals(argv[1], "hw")) {
+        serial_write("========== RTL8139 HARDWARE ==========\n");
+
+        serial_write("Command Register: ");
+        serial_write_number(rtl8139_debug_cr());
+        serial_write("\n");
+
+        serial_write("Current Buffer: ");
+        serial_write_number(rtl8139_debug_cbr());
+        serial_write("\n");
+
+        serial_write("Read Pointer: ");
+        serial_write_number(rtl8139_debug_capr());
+        serial_write("\n");
+
+        serial_write("Interrupt Status: ");
+        serial_write_number(rtl8139_debug_isr());
+        serial_write("\n");
+
+        serial_write("Receive Configuration: ");
+        serial_write_number(rtl8139_debug_rcr());
+        serial_write("\n");
+
+        serial_write("RX Ring Offset: ");
+        serial_write_number(rtl8139_debug_rx_offset());
+        serial_write("\n");
+
+        serial_write("======================================\n");
+    }
+
+    else if (shell_equals(argv[1], "poll")) {
+        net_poll();
+
+        serial_write("[NET] Receive ring polled.\n");
+        serial_write("Received frames: ");
+        serial_write_number(ethernet_get_rx_count());
+        serial_write("\n");
+    }
+
+    else {
+        serial_write("[NET] Unknown subcommand.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+    }
+}
     /* System information */
 
     else if (shell_equals(argv[0], "version")) {
