@@ -22,6 +22,7 @@
 #include "process/scheduler.h"
 #include "net/net.h"
 #include "net/ethernet.h"
+#include "net/ipv4.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -2621,12 +2622,55 @@ static void shell_aef_loaded(void)
 }
 
 
+static void shell_print_ipv4(uint32_t ip)
+{
+    serial_write_number((ip >> 24) & 0xFF);
+    serial_write(".");
+    serial_write_number((ip >> 16) & 0xFF);
+    serial_write(".");
+    serial_write_number((ip >> 8) & 0xFF);
+    serial_write(".");
+    serial_write_number(ip & 0xFF);
+}
+
+static void shell_net_info(void)
+{
+    if (!net_is_initialized()) {
+        serial_write("[NET] Network stack is not initialized.\n");
+        return;
+    }
+
+    serial_write("\n========== NETWORK INFORMATION ==========\n");
+
+    serial_write("Interface:       RTL8139\n");
+
+    serial_write("Status:          UP\n");
+
+    serial_write("IPv4 Address:    ");
+    shell_print_ipv4(ipv4_get_local_ip());
+    serial_write("\n");
+
+    serial_write("Subnet Mask:     255.255.255.0\n");
+
+    serial_write("Default Gateway: ");
+    shell_print_ipv4(ipv4_get_gateway_ip());
+    serial_write("\n");
+
+    serial_write("DNS Server:      Not configured\n");
+
+    serial_write("Configuration:   Static\n");
+
+    serial_write("==========================================\n\n");
+}
+
 static void shell_dispatch(int argc, char *argv[])
 {
     if (argc == 0)
         return;
 
     shell_last_status = SHELL_STATUS_SUCCESS;
+
+    /* General commands */
 
     if (shell_equals(argv[0], "help")) {
         shell_help();
@@ -2637,88 +2681,131 @@ static void shell_dispatch(int argc, char *argv[])
     else if (shell_equals(argv[0], "info")) {
         shell_info();
     }
+
+    /* Network commands */
+
     else if (shell_equals(argv[0], "net")) {
-    if (!net_is_initialized()) {
-        serial_write("[NET] Network stack is not initialized.\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "arp")) {
-        if (net_arp_gateway()) {
-            serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
-        } else {
-            serial_write("[NET] Could not send gateway ARP request.\n");
+
+        if (!net_is_initialized()) {
+            serial_write("[NET] Network stack is not initialized.\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+
+        else if (argc >= 2 && shell_equals(argv[1], "info")) {
+            serial_write("\n========== NETWORK INFORMATION ==========\n");
+
+            serial_write("Interface:       RTL8139\n");
+            serial_write("Stack:           INITIALIZED\n");
+
+            serial_write("IPv4 Address:    ");
+            shell_print_ipv4(ipv4_get_local_ip());
+            serial_write("\n");
+
+            serial_write("Subnet Mask:     255.255.255.0\n");
+
+            serial_write("Default Gateway: ");
+            shell_print_ipv4(ipv4_get_gateway_ip());
+            serial_write("\n");
+
+            serial_write("DNS Server:      Not configured\n");
+            serial_write("Configuration:   Static\n");
+
+            serial_write("==========================================\n\n");
+        }
+
+        else if (argc >= 2 && shell_equals(argv[1], "arp")) {
+            if (net_arp_gateway()) {
+                serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
+            } else {
+                serial_write("[NET] Could not send gateway ARP request.\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+        }
+
+        else if (argc >= 2 && shell_equals(argv[1], "stats")) {
+            serial_write("\n========== NETWORK STATISTICS ==========\n");
+
+            serial_write("Received Ethernet frames: ");
+            serial_write_number(ethernet_get_rx_count());
+            serial_write("\n");
+
+            serial_write("Transmitted Ethernet frames: ");
+            serial_write_number(ethernet_get_tx_count());
+            serial_write("\n");
+
+            serial_write("ARP cache entries: ");
+            serial_write_number(net_get_arp_count());
+            serial_write("\n");
+
+            serial_write("========================================\n\n");
+        }
+
+        else if (argc >= 2 && shell_equals(argv[1], "hw")) {
+            serial_write("\n========== RTL8139 HARDWARE ==========\n");
+
+            serial_write("Command Register: ");
+            serial_write_number(rtl8139_debug_cr());
+            serial_write("\n");
+
+            serial_write("Current Buffer: ");
+            serial_write_number(rtl8139_debug_cbr());
+            serial_write("\n");
+
+            serial_write("Read Pointer: ");
+            serial_write_number(rtl8139_debug_capr());
+            serial_write("\n");
+
+            serial_write("Interrupt Status: ");
+            serial_write_number(rtl8139_debug_isr());
+            serial_write("\n");
+
+            serial_write("Receive Configuration: ");
+            serial_write_number(rtl8139_debug_rcr());
+            serial_write("\n");
+
+            serial_write("RX Ring Offset: ");
+            serial_write_number(rtl8139_debug_rx_offset());
+            serial_write("\n");
+
+            serial_write("RX Ring First 8 Bytes:\n");
+
+            for (uint16_t i = 0; i < 8; i++) {
+                serial_write_number(rtl8139_debug_rx_byte(i));
+                serial_write(" ");
+            }
+
+            serial_write("\nLast Receive Result: ");
+            serial_write_number(rtl8139_debug_last_receive_result());
+
+            serial_write("\n======================================\n\n");
+        }
+
+        else if (argc >= 2 && shell_equals(argv[1], "poll")) {
+            serial_write("[NET] Polling receive ring...\n");
+
+            net_poll();
+
+            serial_write("RX Ring Offset: ");
+            serial_write_number(rtl8139_debug_rx_offset());
+            serial_write("\n");
+
+            serial_write("Received frames: ");
+            serial_write_number(ethernet_get_rx_count());
+            serial_write("\n");
+        }
+
+        else {
+            serial_write("\nNetwork commands:\n");
+            serial_write("  net info   - Show network configuration\n");
+            serial_write("  net stats  - Show network statistics\n");
+            serial_write("  net arp    - Resolve the default gateway MAC\n");
+            serial_write("  net hw     - Show RTL8139 hardware registers\n");
+            serial_write("  net poll   - Poll the receive ring for new frames\n\n");
         }
     }
-    else if (argc >= 2 && shell_equals(argv[1], "stats")) {
-        serial_write("========== NETWORK STATISTICS ==========\n");
 
-        serial_write("Received Ethernet frames: ");
-        serial_write_number(ethernet_get_rx_count());
-        serial_write("\n");
+    /* System information */
 
-        serial_write("Transmitted Ethernet frames: ");
-        serial_write_number(ethernet_get_tx_count());
-        serial_write("\n");
-
-        serial_write("ARP cache entries: ");
-        serial_write_number(net_get_arp_count());
-        serial_write("\n");
-
-        serial_write("========================================\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "hw")) {
-    serial_write("========== RTL8139 HARDWARE ==========\n");
-
-    serial_write("Command Register: ");
-    serial_write_number(rtl8139_debug_cr());
-    serial_write("\n");
-
-    serial_write("Current Buffer: ");
-    serial_write_number(rtl8139_debug_cbr());
-    serial_write("\n");
-
-    serial_write("Read Pointer: ");
-    serial_write_number(rtl8139_debug_capr());
-    serial_write("\n");
-
-    serial_write("Interrupt Status: ");
-    serial_write_number(rtl8139_debug_isr());
-    serial_write("\n");
-
-    serial_write("Receive Configuration: ");
-    serial_write_number(rtl8139_debug_rcr());
-    serial_write("\n");
-    serial_write("RX Ring Offset: ");
-    serial_write_number(rtl8139_debug_rx_offset());
-    serial_write("\n");
-    serial_write("RX Ring First 8 Bytes:\n");
-    for (uint16_t i = 0; i < 8; i++) {
-        serial_write_number(rtl8139_debug_rx_byte(i));
-        serial_write(" ");
-        serial_write("Last Receive Result: ");
-        serial_write_number(rtl8139_debug_last_receive_result());
-        
-        serial_write("\n");
-    }
-    serial_write("\n");
-    serial_write("======================================\n");
-}
-    else if (argc >= 2 && shell_equals(argv[1], "poll")) {
-        serial_write("[NET] Polling receive ring...\n");
-        net_poll();
-        serial_write("RX Ring Offset: ");
-        serial_write_number(rtl8139_debug_rx_offset());
-        serial_write("\n");
-        serial_write("Received frames: ");
-        serial_write_number(ethernet_get_rx_count());
-        serial_write("\n");
-}
-    else {
-        serial_write("Network commands:\n");
-        serial_write("  net stats  - Show network statistics\n");
-        serial_write("  net arp    - Resolve the default gateway MAC\n");
-        serial_write("  net hw     - Show RTL8139 hardware registers\n");
-        serial_write("  net poll   - Poll the receive ring for new frames\n");}
-}
     else if (shell_equals(argv[0], "version")) {
         shell_version();
     }
@@ -2734,6 +2821,9 @@ static void shell_dispatch(int argc, char *argv[])
     else if (shell_equals(argv[0], "memory")) {
         shell_memory();
     }
+
+    /* AOS executable commands */
+
     else if (shell_equals(argv[0], "aosinfo")) {
         if (argc < 2) {
             serial_write("\nUsage: aosinfo <filename>\n\n");
@@ -2761,6 +2851,9 @@ static void shell_dispatch(int argc, char *argv[])
             shell_import(argv[1]);
         }
     }
+
+    /* Text and aliases */
+
     else if (shell_equals(argv[0], "echo")) {
         serial_write("\n");
 
@@ -2799,6 +2892,9 @@ static void shell_dispatch(int argc, char *argv[])
             shell_remove_alias(argv[1]);
         }
     }
+
+    /* Power management */
+
     else if (shell_equals(argv[0], "reboot")) {
         shell_reboot();
     }
@@ -2808,10 +2904,14 @@ static void shell_dispatch(int argc, char *argv[])
         if (!acpi_shutdown()) {
             serial_write("\nACPI shutdown failed.\n");
             serial_write("The system has been halted safely.\n");
+
             shell_last_status = SHELL_STATUS_FAILURE;
             kernel_halt();
         }
     }
+
+    /* Disk commands */
+
     else if (shell_equals(argv[0], "disk")) {
         shell_disk_list();
     }
@@ -2823,8 +2923,10 @@ static void shell_dispatch(int argc, char *argv[])
             !shell_parse_u32(argv[1], &device_index) ||
             !shell_parse_u32(argv[2], &lba) ||
             device_index > 255) {
+
             serial_write("\nUsage: diskread <device-index> <LBA>\n");
             serial_write("Example: diskread 0 0\n\n");
+
             shell_last_status = SHELL_STATUS_FAILURE;
         } else {
             shell_disk_read(device_index, lba);
@@ -2907,9 +3009,15 @@ static void shell_dispatch(int argc, char *argv[])
         fs_pwd(shell_fs_pwd_output);
         serial_write("\n\n");
     }
+
+    /* Hardware and PCI */
+
     else if (shell_equals(argv[0], "pci")) {
         shell_pci_list();
     }
+
+    /* AEF loader */
+
     else if (shell_equals(argv[0], "aosload")) {
         if (argc < 2) {
             serial_write("\nUsage: aosload <file.aef>\n\n");
@@ -2925,50 +3033,54 @@ static void shell_dispatch(int argc, char *argv[])
         shell_aef_loaded();
     }
 
+    /* Filesystem tree operations */
+
     else if (shell_string_equals(argv[0], "tree")) {
-    if (argc > 2) {
-        serial_write("Usage: tree [path]\n");
-        shell_last_status = SHELL_STATUS_FAILURE;
-    } else {
-        shell_last_status = fs_tree(
-            argc == 2 ? argv[1] : 0,
-            shell_fs_list_output
-        ) ? SHELL_STATUS_SUCCESS
-          : SHELL_STATUS_FAILURE;
+        if (argc > 2) {
+            serial_write("Usage: tree [path]\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        } else {
+            shell_last_status = fs_tree(
+                argc == 2 ? argv[1] : 0,
+                shell_fs_list_output
+            ) ? SHELL_STATUS_SUCCESS
+              : SHELL_STATUS_FAILURE;
 
-        if (shell_last_status == SHELL_STATUS_FAILURE)
-            serial_write("Directory not found\n");
+            if (shell_last_status == SHELL_STATUS_FAILURE)
+                serial_write("Directory not found\n");
+        }
     }
-}
+    else if (shell_string_equals(argv[0], "copy")) {
+        if (argc != 3) {
+            serial_write("Usage: copy <source> <destination>\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+        else if (fs_copy_file(argv[1], argv[2])) {
+            serial_write("File copied successfully.\n");
+            shell_last_status = SHELL_STATUS_SUCCESS;
+        }
+        else {
+            serial_write("Error: Could not copy file.\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+    }
+    else if (shell_string_equals(argv[0], "move")) {
+        if (argc != 3) {
+            serial_write("Usage: move <source> <destination>\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+        else if (fs_move_file(argv[1], argv[2])) {
+            serial_write("File moved successfully.\n");
+            shell_last_status = SHELL_STATUS_SUCCESS;
+        }
+        else {
+            serial_write("Error: Could not move file.\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+    }
 
-else if (shell_string_equals(argv[0], "copy")) {
-    if (argc != 3) {
-        serial_write("Usage: copy <source> <destination>\n");
-        shell_last_status = SHELL_STATUS_FAILURE;
-    }
-    else if (fs_copy_file(argv[1], argv[2])) {
-        serial_write("File copied successfully.\n");
-        shell_last_status = SHELL_STATUS_SUCCESS;
-    }
-    else {
-        serial_write("Error: Could not copy file.\n");
-        shell_last_status = SHELL_STATUS_FAILURE;
-    }
-}
-else if (shell_string_equals(argv[0], "move")) {
-    if (argc != 3) {
-        serial_write("Usage: move <source> <destination>\n");
-        shell_last_status = SHELL_STATUS_FAILURE;
-    }
-    else if (fs_move_file(argv[1], argv[2])) {
-        serial_write("File moved successfully.\n");
-        shell_last_status = SHELL_STATUS_SUCCESS;
-    }
-    else {
-        serial_write("Error: Could not move file.\n");
-        shell_last_status = SHELL_STATUS_FAILURE;
-    }
-}
+    /* Unknown command */
+
     else {
         serial_write("\nUnknown command: ");
         serial_write(argv[0]);
