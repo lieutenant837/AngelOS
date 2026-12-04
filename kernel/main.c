@@ -2720,14 +2720,43 @@ static void shell_dispatch(int argc, char *argv[])
         serial_write("  net arp    - Resolve the default gateway MAC\n");
         serial_write("  net hw     - Show RTL8139 hardware registers\n");
         serial_write("  net poll   - Poll the receive ring\n\n");
+        serial_write("  net info   - Display network configuration\n");
     }
 
     else if (!net_is_initialized()) {
         serial_write("[NET] Network stack is not initialized.\n");
         shell_last_status = SHELL_STATUS_FAILURE;
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "info")) {
-    shell_net_info();
+}
+
+else if (argc >= 2 && shell_equals(argv[1], "info")) {
+    uint32_t local_ip = ipv4_get_local_ip();
+    uint32_t gateway_ip = ipv4_get_gateway_ip();
+
+    serial_write("========== NETWORK CONFIGURATION ==========\n");
+
+    serial_write("Driver: RTL8139\n");
+
+    serial_write("Local IPv4: ");
+    serial_write_number((local_ip >> 24) & 0xFF);
+    serial_write(".");
+    serial_write_number((local_ip >> 16) & 0xFF);
+    serial_write(".");
+    serial_write_number((local_ip >> 8) & 0xFF);
+    serial_write(".");
+    serial_write_number(local_ip & 0xFF);
+    serial_write("\n");
+
+    serial_write("Default Gateway: ");
+    serial_write_number((gateway_ip >> 24) & 0xFF);
+    serial_write(".");
+    serial_write_number((gateway_ip >> 16) & 0xFF);
+    serial_write(".");
+    serial_write_number((gateway_ip >> 8) & 0xFF);
+    serial_write(".");
+    serial_write_number(gateway_ip & 0xFF);
+    serial_write("\n");
+
+    serial_write("===========================================\n");
 }
 
     else if (shell_equals(argv[1], "arp")) {
