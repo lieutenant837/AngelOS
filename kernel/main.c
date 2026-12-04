@@ -3127,28 +3127,59 @@ static void shell_execute(char *command)
     char *argv[SHELL_MAX_ARGUMENTS];
 
     int argc = shell_parse_arguments(
-        command, argv, SHELL_MAX_ARGUMENTS
+        command,
+        argv,
+        SHELL_MAX_ARGUMENTS
     );
 
     if (argc == 0)
         return;
 
+    /* DEBUG: Show parsed command arguments */
+    serial_write("\n========== SHELL DEBUG ==========\n");
+
+    serial_write("Command: ");
+    serial_write(command);
+    serial_write("\n");
+
+    serial_write("Argument count: ");
+    serial_write_number(argc);
+    serial_write("\n");
+
+    for (int i = 0; i < argc; i++)
+    {
+        serial_write("argv[");
+        serial_write_number(i);
+        serial_write("] = ");
+        serial_write(argv[i]);
+        serial_write("\n");
+    }
+
+    serial_write("=================================\n");
+
     int alias_index = shell_find_alias(argv[0]);
 
-    if (alias_index >= 0) {
+    if (alias_index >= 0)
+    {
         char expansion[SHELL_INPUT_SIZE];
 
-        shell_string_copy(expansion, aliases[alias_index].command);
+        shell_string_copy(
+            expansion,
+            aliases[alias_index].command
+        );
 
         char *expanded[SHELL_MAX_ARGUMENTS];
 
         int expanded_count = shell_parse_arguments(
-            expansion, expanded, SHELL_MAX_ARGUMENTS
+            expansion,
+            expanded,
+            SHELL_MAX_ARGUMENTS
         );
 
         for (int i = 1;
              i < argc && expanded_count < SHELL_MAX_ARGUMENTS;
-             i++) {
+             i++)
+        {
             expanded[expanded_count++] = argv[i];
         }
 
