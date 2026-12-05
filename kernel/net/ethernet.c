@@ -1,9 +1,9 @@
 #include <stdint.h>
 
 #include "ethernet.h"
+#include "netdev.h"
 #include "arp.h"
-
-#include "../drivers/rtl8139.h"
+#include "ipv4.h"
 
 #define ETH_HEADER_SIZE 14
 #define ETH_MAX_FRAME   1518
@@ -26,7 +26,7 @@ static void ethernet_copy(
 
 int ethernet_init(void)
 {
-    if (!rtl8139_is_initialized())
+    if (!netdev_init())
         return 0;
 
     ethernet_initialized = 1;
@@ -45,20 +45,31 @@ int ethernet_transmit(
 )
 {
     if (!ethernet_initialized ||
-        destination == 0 ||
-        (payload == 0 && length != 0)) {
+        !destination ||
+        (!payload && length != 0)) {
         return 0;
     }
 
     if ((uint32_t)length + ETH_HEADER_SIZE > ETH_MAX_FRAME)
         return 0;
 
+    struct net_device *device = netdev_get_default();
+
+    if (!device ||
+        device->status != NETDEV_STATUS_UP ||
+        !device->transmit) {
+        return 0;
+    }
+
     uint8_t frame[ETH_MAX_FRAME];
 
-    const uint8_t *mac = rtl8139_get_mac_address();
-
     ethernet_copy(frame, destination, 6);
-    ethernet_copy(frame + 6, mac, 6);
+
+    ethernet_copy(
+        frame + 6,
+        device->mac_address,
+        6
+    );
 
     frame[12] = (uint8_t)(type >> 8);
     frame[13] = (uint8_t)(type & 0xFF);
@@ -66,7 +77,8 @@ int ethernet_transmit(
     for (uint16_t i = 0; i < length; i++)
         frame[ETH_HEADER_SIZE + i] = payload[i];
 
-    if (!rtl8139_transmit(
+    if (!device->transmit(
+        device->context,
         frame,
         (uint16_t)(ETH_HEADER_SIZE + length)
     )) {
@@ -85,42 +97,62 @@ void ethernet_poll(void)
 
     uint8_t frame[ETH_MAX_FRAME];
 
-    for (uint32_t packet = 0;
-         packet < ETH_POLL_LIMIT;
-         packet++) {
+    uint32_t device_count = netdev_get_count();
 
-        int length = rtl8139_receive(
-            frame,
-            sizeof(frame)
-        );
+    for (uint32_t device_index = 0;
+         device_index < device_count;
+         device_index++) {
 
-        if (length <= 0)
-            break;
+        struct net_device *device =
+            netdev_get_device(device_index);
 
-        if (length < ETH_HEADER_SIZE)
+        if (!device ||
+            device->status != NETDEV_STATUS_UP ||
+            !device->receive) {
             continue;
+        }
 
-        ethernet_rx_count++;
+        for (uint32_t packet = 0;
+             packet < ETH_POLL_LIMIT;
+             packet++) {
 
-        uint16_t type =
-            ((uint16_t)frame[12] << 8) |
-            frame[13];
-
-        const uint8_t *destination = frame;
-        const uint8_t *source = frame + 6;
-        const uint8_t *payload = frame + ETH_HEADER_SIZE;
-
-        uint16_t payload_length =
-            (uint16_t)(length - ETH_HEADER_SIZE);
-
-        (void)destination;
-
-        if (type == ETH_TYPE_ARP) {
-            arp_receive(
-                payload,
-                payload_length,
-                source
+            int length = device->receive(
+                device->context,
+                frame,
+                sizeof(frame)
             );
+
+            if (length <= 0)
+                break;
+
+            if (length < ETH_HEADER_SIZE)
+                continue;
+
+            ethernet_rx_count++;
+
+            uint16_t type =
+                ((uint16_t)frame[12] << 8) |
+                frame[13];
+
+            const uint8_t *source = frame + 6;
+            const uint8_t *payload = frame + ETH_HEADER_SIZE;
+
+            uint16_t payload_length =
+                (uint16_t)(length - ETH_HEADER_SIZE);
+
+            if (type == ETH_TYPE_ARP) {
+                arp_receive(
+                    payload,
+                    payload_length,
+                    source
+                );
+            }
+            else if (type == ETH_TYPE_IPV4) {
+                ipv4_receive(
+                    payload,
+                    payload_length
+                );
+            }
         }
     }
 }

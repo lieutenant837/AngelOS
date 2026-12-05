@@ -2,13 +2,14 @@
 
 #include "net.h"
 #include "ethernet.h"
+#include "ipv4.h"
+#include "icmp.h"
 #include "arp.h"
-
-#include "../drivers/rtl8139.h"
+#include "udp.h"
+#include "dns.h"
 
 /*
  * Initial QEMU user-mode networking configuration.
- *
  * DHCP will replace these fixed values later.
  */
 
@@ -21,13 +22,15 @@ int net_init(void)
 {
     net_initialized = 0;
 
-    if (!rtl8139_is_initialized())
+    if (!ethernet_init())
         return 0;
 
     arp_init(NET_LOCAL_IP);
 
-    if (!ethernet_init())
-        return 0;
+    ipv4_init(NET_LOCAL_IP, NET_GATEWAY_IP);
+    udp_init();
+    dns_init();
+    icmp_init();
 
     net_initialized = 1;
 
