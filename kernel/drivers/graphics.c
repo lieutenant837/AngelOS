@@ -768,13 +768,31 @@ static void console_render_view(void)
                 &console_history[index][column];
 
             if (console_cell_selected(line, column)) {
+                uint64_t px = column * CONSOLE_CHAR_WIDTH;
+                uint64_t py = row * CONSOLE_CHAR_HEIGHT;
+                const uint32_t outline = 0xF4C95D;
+
                 draw_char(
-                    column * CONSOLE_CHAR_WIDTH,
-                    row * CONSOLE_CHAR_HEIGHT,
+                    px, py,
                     cell->character,
                     0x101827,
                     0x35B8A5
                 );
+
+                /* Draw only the outside perimeter of the selection. */
+                if (row == 0 || !console_cell_selected(line - 1, column))
+                    graphics_fill_rect(px, py, CONSOLE_CHAR_WIDTH, 1, outline);
+
+                if (row + 1 >= rows || !console_cell_selected(line + 1, column))
+                    graphics_fill_rect(px, py + CONSOLE_CHAR_HEIGHT - 1,
+                                       CONSOLE_CHAR_WIDTH, 1, outline);
+
+                if (column == 0 || !console_cell_selected(line, column - 1))
+                    graphics_fill_rect(px, py, 1, CONSOLE_CHAR_HEIGHT, outline);
+
+                if (column + 1 >= columns || !console_cell_selected(line, column + 1))
+                    graphics_fill_rect(px + CONSOLE_CHAR_WIDTH - 1, py,
+                                       1, CONSOLE_CHAR_HEIGHT, outline);
             } else {
                 draw_char(
                     column * CONSOLE_CHAR_WIDTH,
