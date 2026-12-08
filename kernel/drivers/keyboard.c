@@ -261,3 +261,8 @@ int keyboard_init(void)
 
     return 1;
 }
+
+int keyboard_shift_down(void) { return left_shift || right_shift; }
+int keyboard_control_down(void) { return control_down; }
+int keyboard_alt_down(void) { return alt_down; }
+int keyboard_caps_lock_on(void) { return caps_lock; }

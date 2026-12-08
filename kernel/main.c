@@ -28,6 +28,7 @@
 #include "net/netdev.h"
 #include "net/discovery.h"
 #include "net/driver_manager.h"
+#include "net/dhcp.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -35,7 +36,86 @@ extern char __kernel_end[];
 #define COM1 0x3F8
 static int graphical_console_active;
 
+
 #define SHELL_INPUT_SIZE 128
+static void shell_redraw_line(const char *line, uint64_t length, uint64_t cursor);
+/* ANGEL_SELECTION_PATCH */
+#define ANGEL_CLIPBOARD_SIZE 4096
+static char angel_clipboard[ANGEL_CLIPBOARD_SIZE];
+static uint64_t shell_sel_anchor, shell_sel_end;
+static int shell_sel_active;
+static uint8_t angel_mouse_left_was_down;
+
+static void shell_selection_clear(void)
+{
+    shell_sel_active = 0;
+    shell_sel_anchor = shell_sel_end = 0;
+}
+
+static void shell_selection_normalize(uint64_t *a, uint64_t *b)
+{
+    *a = shell_sel_anchor;
+    *b = shell_sel_end;
+    if (*a > *b) { uint64_t t = *a; *a = *b; *b = t; }
+}
+
+static void shell_selection_copy(const char *line)
+{
+    uint64_t a, b;
+    if (!shell_sel_active) return;
+    shell_selection_normalize(&a, &b);
+    if (b > SHELL_INPUT_SIZE - 1) b = SHELL_INPUT_SIZE - 1;
+    uint64_t n = b - a;
+    if (n >= sizeof(angel_clipboard)) n = sizeof(angel_clipboard) - 1;
+    for (uint64_t i = 0; i < n; i++) angel_clipboard[i] = line[a + i];
+    angel_clipboard[n] = '\0';
+}
+
+static void shell_selection_delete(char *line, uint64_t *length, uint64_t *cursor)
+{
+    uint64_t a, b;
+    if (!shell_sel_active) return;
+    shell_selection_normalize(&a, &b);
+    if (b > *length) b = *length;
+    for (uint64_t i = b; i < *length; i++) line[a + i - b] = line[i];
+    *length -= b - a;
+    *cursor = a;
+    line[*length] = '\0';
+    shell_selection_clear();
+}
+
+static void shell_selection_paste(char *line, uint64_t *length, uint64_t *cursor)
+{
+    if (shell_sel_active) shell_selection_delete(line, length, cursor);
+    for (uint64_t i = 0; angel_clipboard[i] && *length < SHELL_INPUT_SIZE - 1; i++) {
+        if (angel_clipboard[i] < 32 || angel_clipboard[i] > 126) continue;
+        for (uint64_t j = *length; j > *cursor; j--) line[j] = line[j - 1];
+        line[*cursor] = angel_clipboard[i];
+        (*length)++;
+        (*cursor)++;
+    }
+    line[*length] = '\0';
+}
+
+static uint64_t shell_word_left(const char *line, uint64_t cursor)
+{
+    while (cursor && line[cursor - 1] == ' ') cursor--;
+    while (cursor && line[cursor - 1] != ' ') cursor--;
+    return cursor;
+}
+
+static uint64_t shell_word_right(const char *line, uint64_t length, uint64_t cursor)
+{
+    while (cursor < length && line[cursor] == ' ') cursor++;
+    while (cursor < length && line[cursor] != ' ') cursor++;
+    return cursor;
+}
+
+static void shell_selection_redraw(char *line, uint64_t length, uint64_t cursor)
+{
+    shell_redraw_line(line, length, cursor);
+}
+
 #define SHELL_HISTORY_SIZE 16
 #define SHELL_ALIAS_COUNT 8
 #define SHELL_ALIAS_NAME_SIZE 32
@@ -2704,6 +2784,8 @@ static int shell_parse_ipv4(const char *text, uint32_t *address)
     return 1;
 }
 
+
+
 static void shell_dispatch(int argc, char *argv[])
 {
     if (argc == 0)
@@ -2727,544 +2809,710 @@ static void shell_dispatch(int argc, char *argv[])
 
     else if (shell_equals(argv[0], "net")) {
 
-    if (argc < 2) {
-        serial_write("\nNetwork commands:\n");
-        serial_write("  net info   - Show network configuration\n");
-        serial_write("  net stats  - Show network statistics\n");
-        serial_write("  net arp    - Resolve the default gateway MAC\n");
-        serial_write("  net hw     - Show RTL8139 hardware registers\n");
-        serial_write("  net poll   - Poll the receive ring\n\n");
-        serial_write("  net info   - Display network configuration\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "info")) {
-        uint32_t local_ip = ipv4_get_local_ip();
-        uint32_t gateway_ip = ipv4_get_gateway_ip();
-
-        serial_write("========== NETWORK CONFIGURATION ==========\n");
-        serial_write("Driver: RTL8139\n");
-
-        serial_write("Local IPv4: ");
-        serial_write_number((local_ip >> 24) & 255);
-        serial_write(".");
-        serial_write_number((local_ip >> 16) & 255);
-        serial_write(".");
-        serial_write_number((local_ip >> 8) & 255);
-        serial_write(".");
-        serial_write_number(local_ip & 255);
-        serial_write("\n");
-
-        serial_write("Default Gateway: ");
-        serial_write_number((gateway_ip >> 24) & 255);
-        serial_write(".");
-        serial_write_number((gateway_ip >> 16) & 255);
-        serial_write(".");
-        serial_write_number((gateway_ip >> 8) & 255);
-        serial_write(".");
-        serial_write_number(gateway_ip & 255);
-        serial_write("\n");
-        serial_write("===========================================\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "arp")) {
-        if (net_arp_gateway()) {
-            serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
-        } else {
-            serial_write("[NET] Could not send gateway ARP request.\n");
-            shell_last_status = SHELL_STATUS_FAILURE;
-        }
-    }
-        else if (argc >= 2 && shell_equals(argv[1], "dns")) {
-        uint32_t resolved_ip;
-
-        if (argc < 3) {
-            serial_write("Usage: net dns <hostname>\n");
-        }
-        else {
-            serial_write("[DNS] Resolving ");
-            serial_write(argv[2]);
-            serial_write("...\n");
-
-            if (dns_resolve(argv[2], &resolved_ip)) {
-                serial_write("[DNS] Resolved: ");
-
-                serial_write_number((resolved_ip >> 24) & 255);
-                serial_write_char('.');
-                serial_write_number((resolved_ip >> 16) & 255);
-                serial_write_char('.');
-                serial_write_number((resolved_ip >> 8) & 255);
-                serial_write_char('.');
-                serial_write_number(resolved_ip & 255);
-
-                serial_write("\n");
-            }
-            else {
-                serial_write("[DNS] Resolution failed or timed out.\n");
-            }
-        }
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "ping")) {
-        uint32_t destination;
-
-        if (argc < 3) {
-            serial_write("Usage: net ping <IPv4 address | hostname>\n");
-        }
-        else {
-            if (!shell_parse_ipv4(argv[2], &destination)) {
-                serial_write("[DNS] Resolving hostname...\n");
-
-                if (!dns_resolve(argv[2], &destination)) {
-                    serial_write("[DNS] Could not resolve hostname.\n");
-                    return;
-                }
-
-                serial_write("[DNS] Resolved to ");
-
-                serial_write_number((destination >> 24) & 255);
-                serial_write_char('.');
-                serial_write_number((destination >> 16) & 255);
-                serial_write_char('.');
-                serial_write_number((destination >> 8) & 255);
-                serial_write_char('.');
-                serial_write_number(destination & 255);
-
-                serial_write("\n");
-            }
-
-            uint32_t received_before = icmp_get_received_count();
-
-            serial_write("[ICMP] Sending Echo Request...\n");
-
-            if (!icmp_send_echo_request(destination, 0xA05, 1)) {
-                serial_write("[ICMP] Request not transmitted.\n");
-                serial_write("[ICMP] The destination may need ARP resolution first.\n");
-            }
-            else {
-                serial_write("[ICMP] Echo request transmitted.\n");
-
-                for (volatile uint32_t i = 0; i < 10000000; i++) {
-                    net_poll();
-
-                    if (icmp_get_received_count() > received_before)
-                        break;
-                }
-
-                if (icmp_get_received_count() > received_before)
-                    serial_write("[ICMP] Echo Reply received!\n");
-                else
-                    serial_write("[ICMP] No Echo Reply received.\n");
-            }
-        }
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "stats")) {
-        serial_write("========== NETWORK STATISTICS ==========\n");
-
-        serial_write("Received Ethernet frames: ");
-        serial_write_number(ethernet_get_rx_count());
-        serial_write("\n");
-
-        serial_write("Transmitted Ethernet frames: ");
-        serial_write_number(ethernet_get_tx_count());
-        serial_write("\n");
-
-        serial_write("ARP cache entries: ");
-        serial_write_number(net_get_arp_count());
-        serial_write("\n");
-        serial_write("ICMP Echo Requests sent: ");
-        serial_write_number(icmp_get_sent_count());
-        serial_write("\n");
-        serial_write("ICMP Echo Replies received: ");
-        serial_write_number(icmp_get_received_count());
-        serial_write("\n");
-
-        serial_write("========================================\n");
-    }
-
-    else if (shell_equals(argv[1], "hw")) {
-        serial_write("========== RTL8139 HARDWARE ==========\n");
-
-        serial_write("Command Register: ");
-        serial_write_number(rtl8139_debug_cr());
-        serial_write("\n");
-
-        serial_write("Current Buffer: ");
-        serial_write_number(rtl8139_debug_cbr());
-        serial_write("\n");
-
-        serial_write("Read Pointer: ");
-        serial_write_number(rtl8139_debug_capr());
-        serial_write("\n");
-
-        serial_write("Interrupt Status: ");
-        serial_write_number(rtl8139_debug_isr());
-        serial_write("\n");
-
-        serial_write("Receive Configuration: ");
-        serial_write_number(rtl8139_debug_rcr());
-        serial_write("\n");
-
-        serial_write("RX Ring Offset: ");
-        serial_write_number(rtl8139_debug_rx_offset());
-        serial_write("\n");
-
-        serial_write("======================================\n");
-    }
-
-    else if (shell_equals(argv[1], "poll")) {
-        net_poll();
-
-        serial_write("[NET] Receive ring polled.\n");
-        serial_write("Received frames: ");
-        serial_write_number(ethernet_get_rx_count());
-        serial_write("\n");
-}
-
-    else if (argc >= 2 && shell_equals(argv[1], "devices")) {
-        uint32_t count = netdev_get_count();
-
-        serial_write("\n========== NETWORK DEVICES ==========\n");
-
-        if (count == 0) {
-            serial_write("No network devices registered.\n");
+        if (argc < 2) {
+            serial_write("\nNetwork commands:\n");
+            serial_write("  net info       - Show network configuration\n");
+            serial_write("  net dhcp       - Show DHCP configuration\n");
+            serial_write("  net status     - Show network status\n");
+            serial_write("  net devices    - List network devices\n");
+            serial_write("  net adapters   - List network adapters\n");
+            serial_write("  net use <index>- Select default adapter\n");
+            serial_write("  net stats      - Show network statistics\n");
+            serial_write("  net arp        - Resolve default gateway MAC\n");
+            serial_write("  net dns <host> - Resolve a hostname\n");
+            serial_write("  net ping <ip>  - Ping an IP or hostname\n");
+            serial_write("  net hw         - Show RTL8139 registers\n");
+            serial_write("  net poll       - Poll receive ring\n");
+            serial_write("  net scan       - Discover network controllers\n");
+            serial_write("  net hardware   - Show hardware information\n");
+            serial_write("  net drivers    - List network drivers\n");
+            serial_write("  net probe      - Probe network hardware\n\n");
         }
 
-        for (uint32_t i = 0; i < count; i++) {
-            struct net_device *device = netdev_get_device(i);
+        else if (shell_equals(argv[1], "info")) {
+            uint32_t local_ip = ipv4_get_local_ip();
+            uint32_t gateway_ip = ipv4_get_gateway_ip();
+            uint32_t subnet = ipv4_get_subnet_mask();
 
-            if (!device)
-                continue;
-
-            struct net_device *active = netdev_get_default();
-
-            serial_write("[");
-            serial_write_number(i);
-            serial_write("] ");
-            serial_write(device->name);
-
-            if (device == active)
-                serial_write(" [DEFAULT]");
-
-            serial_write("\n");
-
-            serial_write("    MAC: ");
-
-            for (uint32_t j = 0; j < 6; j++) {
-                const char hex[] = "0123456789ABCDEF";
-
-                serial_write_char(hex[device->mac_address[j] >> 4]);
-                serial_write_char(hex[device->mac_address[j] & 0x0F]);
-
-                if (j != 5)
-                    serial_write_char(':');
-            }
-
-            serial_write("\n    Status: ");
-
-            if (device->status == NETDEV_STATUS_UP)
-                serial_write("UP\n");
-            else
-                serial_write("DOWN\n");
-        }
-
-        serial_write("=====================================\n\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "adapters")) {
-        serial_write("\n========== NETWORK ADAPTERS ==========\n");
-
-        serial_write("Registered adapters: ");
-        serial_write_number(netdev_get_count());
-        serial_write("\n");
-
-        struct net_device *device = netdev_get_default();
-
-        if (device) {
-            serial_write("Default adapter: ");
-            serial_write(device->name);
-            serial_write("\n");
-        } else {
-            serial_write("Default adapter: None\n");
-        }
-
-        serial_write("======================================\n\n");
-    }
-    else if (argc >= 2 && shell_equals(argv[1], "status")) {
-        serial_write("\n========== NETWORK STATUS ==========\n");
-
-        serial_write("Network stack: ");
-
-        if (net_is_initialized())
-            serial_write("INITIALIZED\n");
-        else
-            serial_write("NOT INITIALIZED\n");
-
-        serial_write("Registered devices: ");
-        serial_write_number(netdev_get_count());
-        serial_write("\n");
-
-        struct net_device *device = netdev_get_default();
-
-        if (device) {
-            serial_write("Active adapter: ");
-            serial_write(device->name);
-            serial_write("\n");
-
-            serial_write("Adapter state: ");
-
-            if (device->status == NETDEV_STATUS_UP)
-                serial_write("UP\n");
-            else
-                serial_write("DOWN\n");
-        } else {
-            serial_write("Active adapter: None\n");
-        }
-
-        serial_write("====================================\n\n");
-    }
-    else if (argc >= 3 && shell_equals(argv[1], "use")) {
-        uint32_t index = 0;
-
-        if (!shell_parse_u32(argv[2], &index)) {
-            serial_write("\nUsage: net use <device-index>\n\n");
-            shell_last_status = SHELL_STATUS_FAILURE;
-        }
-        else if (netdev_set_default(index) != 0) {
-            serial_write("\n[NET] Unable to select network adapter.\n");
-            serial_write("[NET] Check that the device exists and is UP.\n\n");
-            shell_last_status = SHELL_STATUS_FAILURE;
-        }
-        else {
             struct net_device *device = netdev_get_default();
 
-            serial_write("\n[NET] Default adapter changed to: ");
-            serial_write(device->name);
-            serial_write("\n\n");
+            serial_write("\n========== NETWORK CONFIGURATION ==========\n");
 
-            shell_last_status = SHELL_STATUS_SUCCESS;
+            serial_write("Driver: ");
+            serial_write(device ? device->name : "None");
+            serial_write("\n");
+
+            serial_write("Local IPv4: ");
+            serial_write_number((local_ip >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((local_ip >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((local_ip >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(local_ip & 255);
+            serial_write("\n");
+
+            serial_write("Subnet Mask: ");
+            serial_write_number((subnet >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((subnet >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((subnet >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(subnet & 255);
+            serial_write("\n");
+
+            serial_write("Default Gateway: ");
+            serial_write_number((gateway_ip >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((gateway_ip >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((gateway_ip >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(gateway_ip & 255);
+            serial_write("\n");
+
+            serial_write("============================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "dhcp")) {
+            uint8_t state = dhcp_get_state();
+
+            serial_write("\n========== DHCP CONFIGURATION ==========\n");
+
+            serial_write("DHCP State: ");
+
+            switch (state) {
+                case DHCP_STATE_OFF:
+                    serial_write("OFF");
+                    break;
+
+                case DHCP_STATE_DISCOVER:
+                    serial_write("DISCOVER");
+                    break;
+
+                case DHCP_STATE_REQUEST:
+                    serial_write("REQUEST");
+                    break;
+
+                case DHCP_STATE_BOUND:
+                    serial_write("BOUND");
+                    break;
+
+                case DHCP_STATE_FAILED:
+                    serial_write("FAILED");
+                    break;
+                case DHCP_STATE_RENEWING:
+                    serial_write("RENEWING");
+                    break;
+
+                case DHCP_STATE_REBINDING:
+                    serial_write("REBINDING");
+                    break;
+
+                default:
+                    serial_write("UNKNOWN");
+                    break;
+            }
+
+            serial_write("\n");
+
+            serial_write("Configured: ");
+            serial_write(dhcp_is_configured() ? "YES\n" : "NO\n");
+
+            serial_write("Assigned IPv4: ");
+            uint32_t ip = ipv4_get_local_ip();
+
+            serial_write_number((ip >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((ip >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((ip >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(ip & 255);
+            serial_write("\n");
+
+            serial_write("Subnet Mask: ");
+            uint32_t mask = ipv4_get_subnet_mask();
+
+            serial_write_number((mask >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((mask >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((mask >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(mask & 255);
+            serial_write("\n");
+
+            serial_write("Gateway: ");
+            uint32_t gateway = ipv4_get_gateway_ip();
+
+            serial_write_number((gateway >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((gateway >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((gateway >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(gateway & 255);
+            serial_write("\n");
+
+            serial_write("Lease Duration: ");
+            serial_write_number(dhcp_get_lease_time());
+            serial_write(" seconds\n");
+
+            serial_write("Remaining Lease: ");
+            serial_write_number(dhcp_get_remaining_lease_time());
+            serial_write(" seconds\n");
+
+            serial_write("T1 Renewal: ");
+            serial_write_number(dhcp_get_renewal_time());
+            serial_write(" seconds\n");
+
+            serial_write("T2 Rebinding: ");
+            serial_write_number(dhcp_get_rebinding_time());
+            serial_write(" seconds\n");
+
+            serial_write("DHCP Server: ");
+            uint32_t server = dhcp_get_server_ip();
+            serial_write_number((server >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((server >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((server >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(server & 255);
+            serial_write("\n");
+
+            serial_write("DNS Server: ");
+            uint32_t dns = dhcp_get_dns_server();
+            serial_write_number((dns >> 24) & 255);
+            serial_write_char('.');
+            serial_write_number((dns >> 16) & 255);
+            serial_write_char('.');
+            serial_write_number((dns >> 8) & 255);
+            serial_write_char('.');
+            serial_write_number(dns & 255);
+            serial_write("\n");
+
+            serial_write("========================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "arp")) {
+            if (net_arp_gateway()) {
+                serial_write("[NET] Gateway ARP request sent or gateway already cached.\n");
+            }
+            else {
+                serial_write("[NET] Could not send gateway ARP request.\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+        }
+
+        else if (shell_equals(argv[1], "dns")) {
+            uint32_t resolved_ip;
+
+            if (argc < 3) {
+                serial_write("Usage: net dns <hostname>\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else {
+                serial_write("[DNS] Resolving ");
+                serial_write(argv[2]);
+                serial_write("...\n");
+
+                if (dns_resolve(argv[2], &resolved_ip)) {
+                    serial_write("[DNS] Resolved: ");
+
+                    serial_write_number((resolved_ip >> 24) & 255);
+                    serial_write_char('.');
+                    serial_write_number((resolved_ip >> 16) & 255);
+                    serial_write_char('.');
+                    serial_write_number((resolved_ip >> 8) & 255);
+                    serial_write_char('.');
+                    serial_write_number(resolved_ip & 255);
+
+                    serial_write("\n");
+                }
+                else {
+                    serial_write("[DNS] Resolution failed or timed out.\n");
+                    shell_last_status = SHELL_STATUS_FAILURE;
+                }
+            }
+        }
+
+        else if (shell_equals(argv[1], "ping")) {
+            uint32_t destination;
+
+            if (argc < 3) {
+                serial_write("Usage: net ping <IPv4 address | hostname>\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else {
+                if (!shell_parse_ipv4(argv[2], &destination)) {
+                    serial_write("[DNS] Resolving hostname...\n");
+
+                    if (!dns_resolve(argv[2], &destination)) {
+                        serial_write("[DNS] Could not resolve hostname.\n");
+                        shell_last_status = SHELL_STATUS_FAILURE;
+                    }
+                    else {
+                        serial_write("[DNS] Resolved to ");
+
+                        serial_write_number((destination >> 24) & 255);
+                        serial_write_char('.');
+                        serial_write_number((destination >> 16) & 255);
+                        serial_write_char('.');
+                        serial_write_number((destination >> 8) & 255);
+                        serial_write_char('.');
+                        serial_write_number(destination & 255);
+
+                        serial_write("\n");
+                    }
+                }
+
+                if (shell_last_status == SHELL_STATUS_SUCCESS) {
+                    uint32_t received_before = icmp_get_received_count();
+
+                    serial_write("[ICMP] Sending Echo Request...\n");
+
+                    if (!icmp_send_echo_request(destination, 0xA05, 1)) {
+                        serial_write("[ICMP] Request not transmitted.\n");
+                        serial_write("[ICMP] The destination may need ARP resolution first.\n");
+                        shell_last_status = SHELL_STATUS_FAILURE;
+                    }
+                    else {
+                        serial_write("[ICMP] Echo request transmitted.\n");
+
+                        for (volatile uint32_t i = 0; i < 10000000; i++) {
+                            net_poll();
+
+                            if (icmp_get_received_count() > received_before)
+                                break;
+                        }
+
+                        if (icmp_get_received_count() > received_before) {
+                            serial_write("[ICMP] Echo Reply received!\n");
+                        }
+                        else {
+                            serial_write("[ICMP] No Echo Reply received.\n");
+                            shell_last_status = SHELL_STATUS_FAILURE;
+                        }
+                    }
+                }
+            }
+        }
+
+        else if (shell_equals(argv[1], "stats")) {
+            serial_write("\n========== NETWORK STATISTICS ==========\n");
+
+            serial_write("Received Ethernet frames: ");
+            serial_write_number(ethernet_get_rx_count());
+            serial_write("\n");
+
+            serial_write("Transmitted Ethernet frames: ");
+            serial_write_number(ethernet_get_tx_count());
+            serial_write("\n");
+
+            serial_write("ARP cache entries: ");
+            serial_write_number(net_get_arp_count());
+            serial_write("\n");
+
+            serial_write("ICMP Echo Requests sent: ");
+            serial_write_number(icmp_get_sent_count());
+            serial_write("\n");
+
+            serial_write("ICMP Echo Replies received: ");
+            serial_write_number(icmp_get_received_count());
+            serial_write("\n");
+
+            serial_write("========================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "hw")) {
+            serial_write("\n========== RTL8139 HARDWARE ==========\n");
+
+            serial_write("Command Register: ");
+            serial_write_number(rtl8139_debug_cr());
+            serial_write("\n");
+
+            serial_write("Current Buffer: ");
+            serial_write_number(rtl8139_debug_cbr());
+            serial_write("\n");
+
+            serial_write("Read Pointer: ");
+            serial_write_number(rtl8139_debug_capr());
+            serial_write("\n");
+
+            serial_write("Interrupt Status: ");
+            serial_write_number(rtl8139_debug_isr());
+            serial_write("\n");
+
+            serial_write("Receive Configuration: ");
+            serial_write_number(rtl8139_debug_rcr());
+            serial_write("\n");
+
+            serial_write("RX Ring Offset: ");
+            serial_write_number(rtl8139_debug_rx_offset());
+            serial_write("\n");
+
+            serial_write("======================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "poll")) {
+            net_poll();
+
+            serial_write("[NET] Receive ring polled.\n");
+            serial_write("Received frames: ");
+            serial_write_number(ethernet_get_rx_count());
+            serial_write("\n");
+        }
+
+        else if (shell_equals(argv[1], "devices")) {
+            uint32_t count = netdev_get_count();
+
+            serial_write("\n========== NETWORK DEVICES ==========\n");
+
+            if (count == 0)
+                serial_write("No network devices registered.\n");
+
+            for (uint32_t i = 0; i < count; i++) {
+                struct net_device *device = netdev_get_device(i);
+
+                if (!device)
+                    continue;
+
+                struct net_device *active = netdev_get_default();
+
+                serial_write("[");
+                serial_write_number(i);
+                serial_write("] ");
+                serial_write(device->name);
+
+                if (device == active)
+                    serial_write(" [DEFAULT]");
+
+                serial_write("\n    MAC: ");
+
+                const char hex[] = "0123456789ABCDEF";
+
+                for (uint32_t j = 0; j < 6; j++) {
+                    serial_write_char(hex[device->mac_address[j] >> 4]);
+                    serial_write_char(hex[device->mac_address[j] & 0x0F]);
+
+                    if (j != 5)
+                        serial_write_char(':');
+                }
+
+                serial_write("\n    Status: ");
+
+                if (device->status == NETDEV_STATUS_UP)
+                    serial_write("UP\n");
+                else
+                    serial_write("DOWN\n");
+            }
+
+            serial_write("=====================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "adapters")) {
+            serial_write("\n========== NETWORK ADAPTERS ==========\n");
+
+            serial_write("Registered adapters: ");
+            serial_write_number(netdev_get_count());
+            serial_write("\n");
+
+            struct net_device *device = netdev_get_default();
+
+            if (device) {
+                serial_write("Default adapter: ");
+                serial_write(device->name);
+                serial_write("\n");
+            }
+            else {
+                serial_write("Default adapter: None\n");
+            }
+
+            serial_write("======================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "status")) {
+            serial_write("\n========== NETWORK STATUS ==========\n");
+
+            serial_write("Network stack: ");
+
+            if (net_is_initialized())
+                serial_write("INITIALIZED\n");
+            else
+                serial_write("NOT INITIALIZED\n");
+
+            serial_write("Registered devices: ");
+            serial_write_number(netdev_get_count());
+            serial_write("\n");
+
+            struct net_device *device = netdev_get_default();
+
+            if (device) {
+                serial_write("Active adapter: ");
+                serial_write(device->name);
+                serial_write("\n");
+
+                serial_write("Adapter state: ");
+
+                if (device->status == NETDEV_STATUS_UP)
+                    serial_write("UP\n");
+                else
+                    serial_write("DOWN\n");
+            }
+            else {
+                serial_write("Active adapter: None\n");
+            }
+
+            serial_write("====================================\n\n");
+        }
+
+        else if (shell_equals(argv[1], "use")) {
+            uint32_t index = 0;
+
+            if (argc < 3 || !shell_parse_u32(argv[2], &index)) {
+                serial_write("\nUsage: net use <device-index>\n\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else if (netdev_set_default(index) != 0) {
+                serial_write("\n[NET] Unable to select network adapter.\n");
+                serial_write("[NET] Check that the device exists and is UP.\n\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else {
+                struct net_device *device = netdev_get_default();
+
+                serial_write("\n[NET] Default adapter changed to: ");
+                serial_write(device ? device->name : "None");
+                serial_write("\n\n");
+            }
+        }
+
+        else if (shell_equals(argv[1], "scan")) {
+            uint32_t count = net_discovery_scan();
+
+            serial_write("\n========== NETWORK HARDWARE SCAN ==========\n");
+            serial_write("Network controllers found: ");
+            serial_write_number(count);
+            serial_write("\n");
+
+            char hex[] = "0123456789ABCDEF";
+            char id[5];
+
+            for (uint32_t i = 0; i < count; i++) {
+                const struct net_discovered_device *device =
+                    net_discovery_get_device(i);
+
+                if (!device || !device->pci)
+                    continue;
+
+                serial_write("\n[");
+                serial_write_number(i);
+                serial_write("] ");
+                serial_write(device->device_name);
+                serial_write("\n");
+
+                serial_write("    Vendor: ");
+                serial_write(device->vendor_name);
+                serial_write("\n");
+
+                serial_write("    Type: ");
+                serial_write(device->device_type);
+                serial_write("\n");
+
+                serial_write("    PCI ID: ");
+
+                uint16_t vendor = device->pci->vendor_id;
+                uint16_t device_id = device->pci->device_id;
+
+                id[0] = hex[(vendor >> 12) & 0xF];
+                id[1] = hex[(vendor >> 8) & 0xF];
+                id[2] = hex[(vendor >> 4) & 0xF];
+                id[3] = hex[vendor & 0xF];
+                id[4] = '\0';
+
+                serial_write(id);
+                serial_write(":");
+
+                id[0] = hex[(device_id >> 12) & 0xF];
+                id[1] = hex[(device_id >> 8) & 0xF];
+                id[2] = hex[(device_id >> 4) & 0xF];
+                id[3] = hex[device_id & 0xF];
+                id[4] = '\0';
+
+                serial_write(id);
+                serial_write("\n");
+
+                serial_write("    Driver: ");
+                serial_write(device->driver_name ?
+                    device->driver_name : "None");
+
+                serial_write("\n    Status: ");
+                serial_write(device->driver_status);
+                serial_write("\n");
+            }
+
+            serial_write("\n============================================\n");
+        }
+
+        else if (shell_equals(argv[1], "hardware")) {
+            uint32_t count = net_discovery_get_count();
+
+            serial_write("\n========== NETWORK HARDWARE ==========\n");
+
+            if (count == 0)
+                serial_write("No scan results. Run 'net scan' first.\n");
+
+            for (uint32_t i = 0; i < count; i++) {
+                const struct net_discovered_device *device =
+                    net_discovery_get_device(i);
+
+                if (!device || !device->pci)
+                    continue;
+
+                serial_write("\nDevice: ");
+                serial_write(device->device_name);
+
+                serial_write("\nVendor: ");
+                serial_write(device->vendor_name);
+
+                serial_write("\nType: ");
+                serial_write(device->device_type);
+
+                serial_write("\nPCI location: ");
+                serial_write_number(device->pci->bus);
+                serial_write_char(':');
+                serial_write_number(device->pci->device);
+                serial_write_char('.');
+                serial_write_number(device->pci->function);
+
+                serial_write("\nDriver: ");
+                serial_write(device->driver_name ?
+                    device->driver_name : "None");
+
+                serial_write("\nDriver status: ");
+                serial_write(device->driver_status);
+                serial_write("\n");
+            }
+
+            serial_write("\n======================================\n");
+        }
+
+        else if (shell_equals(argv[1], "drivers")) {
+            serial_write("\n========== NETWORK DRIVER REGISTRY ==========\n");
+
+            uint32_t count = net_driver_manager_get_driver_count();
+
+            serial_write("Registered drivers: ");
+            serial_write_number(count);
+            serial_write("\n");
+
+            char hex[] = "0123456789ABCDEF";
+
+            for (uint32_t i = 0; i < count; i++) {
+                uint16_t vendor =
+                    net_driver_manager_get_driver_vendor_id(i);
+
+                uint16_t device =
+                    net_driver_manager_get_driver_device_id(i);
+
+                serial_write("\n[");
+                serial_write_number(i);
+                serial_write("] ");
+
+                serial_write(net_driver_manager_get_driver_name(i));
+                serial_write("\n    PCI Vendor: ");
+
+                char id[5];
+
+                id[0] = hex[(vendor >> 12) & 0xF];
+                id[1] = hex[(vendor >> 8) & 0xF];
+                id[2] = hex[(vendor >> 4) & 0xF];
+                id[3] = hex[vendor & 0xF];
+                id[4] = '\0';
+
+                serial_write(id);
+                serial_write("\n    PCI Device: ");
+
+                id[0] = hex[(device >> 12) & 0xF];
+                id[1] = hex[(device >> 8) & 0xF];
+                id[2] = hex[(device >> 4) & 0xF];
+                id[3] = hex[device & 0xF];
+                id[4] = '\0';
+
+                serial_write(id);
+                serial_write("\n");
+            }
+
+            serial_write("\n=============================================\n");
+        }
+
+        else if (shell_equals(argv[1], "probe")) {
+            serial_write("\n========== NETWORK HARDWARE PROBE ==========\n");
+
+            int initialized = net_driver_manager_init();
+
+            uint32_t count =
+                net_driver_manager_get_device_count();
+
+            serial_write("Detected controllers: ");
+            serial_write_number(count);
+            serial_write("\n");
+
+            serial_write("Initialized drivers: ");
+            serial_write_number((uint32_t)initialized);
+            serial_write("\n");
+
+            for (uint32_t i = 0; i < count; i++) {
+                const struct net_driver_device *device =
+                    net_driver_manager_get_device(i);
+
+                if (!device || !device->pci)
+                    continue;
+
+                serial_write("\n[");
+                serial_write_number(i);
+                serial_write("] ");
+
+                serial_write(device->driver_name ?
+                    device->driver_name : "Unknown device");
+
+                serial_write("\n    Status: ");
+                serial_write(
+                    net_driver_manager_status(device->status)
+                );
+
+                serial_write("\n");
+            }
+
+            serial_write("\n============================================\n");
+        }
+
+        else {
+            serial_write("\nNetwork commands:\n");
+            serial_write("  net info       - Show network configuration\n");
+            serial_write("  net dhcp       - Show DHCP configuration\n");
+            serial_write("  net stats      - Show network statistics\n");
+            serial_write("  net arp        - Resolve default gateway MAC\n");
+            serial_write("  net hw         - Show RTL8139 registers\n");
+            serial_write("  net poll       - Poll receive ring\n");
+            serial_write("  net ping <ip>  - Ping an IP or hostname\n");
+            serial_write("  net dns <host> - Resolve a hostname\n");
+            serial_write("  net devices    - List network devices\n");
+            serial_write("  net adapters   - List network adapters\n");
+            serial_write("  net status     - Show network status\n");
+            serial_write("  net use <index>- Select default adapter\n");
+            serial_write("  net scan       - Discover PCI network controllers\n");
+            serial_write("  net hardware   - Show hardware information\n");
+            serial_write("  net drivers    - List registered drivers\n");
+            serial_write("  net probe      - Probe network hardware\n\n");
+
+            shell_last_status = SHELL_STATUS_FAILURE;
         }
     }
-else if (argc == 2 && shell_equals(argv[1], "scan")) {
-    uint32_t count = net_discovery_scan();
 
-    serial_write("\n========== NETWORK HARDWARE SCAN ==========\n");
-    serial_write("Network controllers found: ");
-    serial_write_number(count);
-    serial_write("\n");
-
-    char hex[] = "0123456789ABCDEF";
-    char id[5];
-
-    for (uint32_t i = 0; i < count; i++) {
-        const struct net_discovered_device *device =
-            net_discovery_get_device(i);
-
-        if (!device || !device->pci)
-            continue;
-
-        serial_write("\n[");
-        serial_write_number(i);
-        serial_write("] ");
-        serial_write(device->device_name);
-        serial_write("\n");
-
-        serial_write("    Vendor: ");
-        serial_write(device->vendor_name);
-        serial_write("\n");
-
-        serial_write("    Type: ");
-        serial_write(device->device_type);
-        serial_write("\n");
-
-        serial_write("    PCI ID: ");
-
-        uint16_t vendor = device->pci->vendor_id;
-        uint16_t device_id = device->pci->device_id;
-
-        id[0] = hex[(vendor >> 12) & 0xF];
-        id[1] = hex[(vendor >> 8) & 0xF];
-        id[2] = hex[(vendor >> 4) & 0xF];
-        id[3] = hex[vendor & 0xF];
-        id[4] = '\0';
-
-        serial_write(id);
-        serial_write(":");
-
-        id[0] = hex[(device_id >> 12) & 0xF];
-        id[1] = hex[(device_id >> 8) & 0xF];
-        id[2] = hex[(device_id >> 4) & 0xF];
-        id[3] = hex[device_id & 0xF];
-        id[4] = '\0';
-
-        serial_write(id);
-        serial_write("\n");
-
-        serial_write("    Driver: ");
-
-        serial_write(
-            device->driver_name ?
-            device->driver_name : "None"
-        );
-
-        serial_write("\n    Status: ");
-        serial_write(device->driver_status);
-        serial_write("\n");
-    }
-
-    serial_write("\n============================================\n");
-}
-else if (argc == 2 && shell_equals(argv[1], "hardware")) {
-    uint32_t count = net_discovery_get_count();
-
-    serial_write("\n========== NETWORK HARDWARE ==========\n");
-
-    if (count == 0) {
-        serial_write("No scan results. Run 'net scan' first.\n");
-    }
-
-    for (uint32_t i = 0; i < count; i++) {
-        const struct net_discovered_device *device =
-            net_discovery_get_device(i);
-
-        if (!device || !device->pci)
-            continue;
-
-        serial_write("\nDevice: ");
-        serial_write(device->device_name);
-
-        serial_write("\nVendor: ");
-        serial_write(device->vendor_name);
-
-        serial_write("\nType: ");
-        serial_write(device->device_type);
-
-        serial_write("\nPCI location: ");
-        serial_write_number(device->pci->bus);
-        serial_write(":");
-        serial_write_number(device->pci->device);
-        serial_write(".");
-        serial_write_number(device->pci->function);
-
-        serial_write("\nDriver: ");
-        serial_write(
-            device->driver_name ?
-            device->driver_name : "None"
-        );
-
-        serial_write("\nDriver status: ");
-        serial_write(device->driver_status);
-        serial_write("\n");
-    }
-
-    serial_write("\n======================================\n");
-}
-else if (argc == 2 && shell_equals(argv[1], "drivers")) {
-    serial_write("\n========== NETWORK DRIVER REGISTRY ==========\n");
-
-    uint32_t count = net_driver_manager_get_driver_count();
-
-    serial_write("Registered drivers: ");
-    serial_write_number(count);
-    serial_write("\n");
-
-    char hex[] = "0123456789ABCDEF";
-
-    for (uint32_t i = 0; i < count; i++) {
-        uint16_t vendor =
-            net_driver_manager_get_driver_vendor_id(i);
-
-        uint16_t device =
-            net_driver_manager_get_driver_device_id(i);
-
-        serial_write("\n[");
-        serial_write_number(i);
-        serial_write("] ");
-
-        serial_write(net_driver_manager_get_driver_name(i));
-        serial_write("\n    PCI Vendor: ");
-
-        char id[5];
-
-        id[0] = hex[(vendor >> 12) & 0xF];
-        id[1] = hex[(vendor >> 8) & 0xF];
-        id[2] = hex[(vendor >> 4) & 0xF];
-        id[3] = hex[vendor & 0xF];
-        id[4] = '\0';
-
-        serial_write(id);
-        serial_write("\n    PCI Device: ");
-
-        id[0] = hex[(device >> 12) & 0xF];
-        id[1] = hex[(device >> 8) & 0xF];
-        id[2] = hex[(device >> 4) & 0xF];
-        id[3] = hex[device & 0xF];
-        id[4] = '\0';
-
-        serial_write(id);
-        serial_write("\n");
-    }
-
-    serial_write("\n=============================================\n");
-}
-else if (argc == 2 && shell_equals(argv[1], "probe")) {
-    serial_write("\n========== NETWORK HARDWARE PROBE ==========\n");
-
-    int initialized = net_driver_manager_init();
-
-    uint32_t count =
-        net_driver_manager_get_device_count();
-
-    serial_write("Detected controllers: ");
-    serial_write_number(count);
-    serial_write("\n");
-
-    serial_write("Initialized drivers: ");
-    serial_write_number((uint32_t)initialized);
-    serial_write("\n");
-
-    for (uint32_t i = 0; i < count; i++) {
-        const struct net_driver_device *device =
-            net_driver_manager_get_device(i);
-
-        if (!device || !device->pci)
-            continue;
-
-        serial_write("\n[");
-
-        serial_write_number(i);
-        serial_write("] ");
-
-        serial_write(
-            device->driver_name ?
-            device->driver_name : "Unknown device"
-        );
-
-        serial_write("\n    Status: ");
-
-        serial_write(
-            net_driver_manager_status(device->status)
-        );
-
-        serial_write("\n");
-    }
-
-    serial_write("\n============================================\n");
-}
-    else {
-        serial_write("Network commands:\n");
-        serial_write("  net stats  - Show network statistics\n");
-        serial_write("  net arp    - Resolve the default gateway MAC\n");
-        serial_write("  net hw     - Show RTL8139 hardware registers\n");
-        serial_write("  net poll   - Poll the receive ring for new frames\n");
-        serial_write("  net ping <ip> / <hostname> - Send a ping request to a designated IP or hostname\n");
-        serial_write("  net info   - Display network information\n");
-        serial_write("  net dns <hostname> - Resolve a hostname to an IP address\n");
-        serial_write("  net devices - List registered network devices\n");
-        serial_write("  net adapters - List network adapters\n");
-        serial_write("  net status - Display network status\n");
-        serial_write("  net use <index> - Select the default adapter\n");
-        serial_write("  net scan     - Discover PCI network controllers\n");
-        serial_write("  net hardware - Show detailed network hardware information\n");
-        serial_write("  net drivers - List registered network drivers\n");
-        serial_write("  net probe   - Probe network hardware\n");
-    }
-}
     /* System information */
 
     else if (shell_equals(argv[0], "version")) {
@@ -3289,7 +3537,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: aosinfo <filename>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_aos_info(argv[1]);
         }
     }
@@ -3297,7 +3546,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: aoscheck <filename>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_aos_check(argv[1]);
         }
     }
@@ -3308,7 +3558,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: import <destination-filename>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_import(argv[1]);
         }
     }
@@ -3330,7 +3581,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
     else if (shell_equals(argv[0], "alias")) {
         if (argc == 1) {
             shell_list_aliases();
-        } else {
+        }
+        else {
             char *equal = argv[1];
 
             while (*equal && *equal != '=')
@@ -3339,7 +3591,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
             if (*equal == '=') {
                 *equal++ = '\0';
                 shell_create_alias(argv[1], equal);
-            } else {
+            }
+            else {
                 serial_write("\nUsage: alias name=command\n\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
@@ -3349,7 +3602,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: unalias name\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_remove_alias(argv[1]);
         }
     }
@@ -3389,7 +3643,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
             serial_write("Example: diskread 0 0\n\n");
 
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_disk_read(device_index, lba);
         }
     }
@@ -3417,7 +3672,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: edit <filename>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_editor(argv[1]);
         }
     }
@@ -3437,7 +3693,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 3) {
             serial_write("\nUsage: write <filename> <text>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             char contents[SHELL_INPUT_SIZE];
             uint32_t position = 0;
 
@@ -3483,7 +3740,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc < 2) {
             serial_write("\nUsage: aosload <file.aef>\n\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_aef_load(argv[1]);
         }
     }
@@ -3500,7 +3758,8 @@ else if (argc == 2 && shell_equals(argv[1], "probe")) {
         if (argc > 2) {
             serial_write("Usage: tree [path]\n");
             shell_last_status = SHELL_STATUS_FAILURE;
-        } else {
+        }
+        else {
             shell_last_status = fs_tree(
                 argc == 2 ? argv[1] : 0,
                 shell_fs_list_output
@@ -3667,6 +3926,15 @@ static void shell_start(void)
 
         __asm__ volatile ("sti" ::: "memory");
 
+        /* Mouse drag selection of visible terminal history. */
+        mouse_state_t angel_ms;
+        mouse_get_state(&angel_ms);
+        int angel_left_down = (angel_ms.buttons & MOUSE_BUTTON_LEFT) != 0;
+        if (angel_left_down || angel_mouse_left_was_down) {
+            graphics_console_mouse_select(angel_ms.x, angel_ms.y, angel_left_down);
+        }
+        angel_mouse_left_was_down = (uint8_t)angel_left_down;
+
         /* Automatically process incoming network packets */
         net_poll();
 
@@ -3698,6 +3966,82 @@ static void shell_start(void)
             continue;
         }
 
+        /* Shell keyboard shortcuts. */
+        int angel_ctrl = keyboard_control_down();
+        int angel_shift = keyboard_shift_down();
+
+        if (angel_ctrl && key == 1) { /* Ctrl+A */
+            shell_sel_anchor = 0; shell_sel_end = input_length;
+            shell_sel_active = input_length != 0;
+            shell_selection_redraw(input_line, input_length, cursor);
+            continue;
+        }
+        if (angel_ctrl && key == 3) { /* Ctrl+C */
+            if (shell_sel_active) {
+                shell_selection_copy(input_line);
+                shell_selection_clear();
+                shell_redraw_line(input_line, input_length, cursor);
+            } else if (graphics_console_selection_active()) {
+                graphics_console_selection_copy(angel_clipboard, sizeof(angel_clipboard));
+                graphics_console_selection_clear();
+            } else {
+                /* No selection: clear the current command line. */
+                input_length = cursor = 0;
+                input_line[0] = '\0';
+                shell_selection_clear();
+                shell_redraw_line(input_line, input_length, cursor);
+            }
+            continue;
+        }
+        if (angel_ctrl && key == 24) { /* Ctrl+X */
+            if (shell_sel_active) {
+                shell_selection_copy(input_line);
+                shell_selection_delete(input_line, &input_length, &cursor);
+                shell_redraw_line(input_line, input_length, cursor);
+            } else if (graphics_console_selection_active()) {
+                graphics_console_selection_copy(angel_clipboard, sizeof(angel_clipboard));
+                graphics_console_selection_clear();
+            }
+            continue;
+        }
+        if (angel_ctrl && key == 22) { /* Ctrl+V */
+            shell_selection_paste(input_line, &input_length, &cursor);
+            shell_redraw_line(input_line, input_length, cursor);
+            history_position = history_count;
+            continue;
+        }
+        if (angel_ctrl && key == 12) { /* Ctrl+L */
+            shell_clear();
+            shell_print_prompt();
+            shell_redraw_line(input_line, input_length, cursor);
+            continue;
+        }
+        if (angel_ctrl && key == 21) { /* Ctrl+U */
+            input_length = cursor = 0;
+            input_line[0] = '\0';
+            shell_selection_clear();
+            shell_redraw_line(input_line, input_length, cursor);
+            continue;
+        }
+        if (angel_ctrl && key == 11) { /* Ctrl+K */
+            input_length = cursor;
+            input_line[input_length] = '\0';
+            shell_selection_clear();
+            shell_redraw_line(input_line, input_length, cursor);
+            continue;
+        }
+        if (angel_ctrl && key == 23) { /* Ctrl+W */
+            uint64_t new_cursor = shell_word_left(input_line, cursor);
+            while (cursor > new_cursor) {
+                for (uint64_t i = cursor; i < input_length; i++) input_line[i - 1] = input_line[i];
+                cursor--; input_length--;
+            }
+            input_line[input_length] = '\0';
+            shell_selection_clear();
+            shell_redraw_line(input_line, input_length, cursor);
+            continue;
+        }
+
         /* Enter */
         if (key == '\n') {
             serial_write("\r\n");
@@ -3714,6 +4058,7 @@ static void shell_start(void)
             input_length = 0;
             cursor = 0;
             input_line[0] = '\0';
+            shell_selection_clear();
 
             shell_print_prompt();
             continue;
@@ -3721,7 +4066,18 @@ static void shell_start(void)
 
         /* Backspace */
         if (key == '\b' || key == 0x7F) {
-            shell_backspace(input_line, &input_length, &cursor);
+            if (shell_sel_active) {
+                shell_selection_delete(input_line, &input_length, &cursor);
+                shell_redraw_line(input_line, input_length, cursor);
+            } else if (angel_ctrl && cursor) {
+                uint64_t target = shell_word_left(input_line, cursor);
+                while (cursor > target) {
+                    for (uint64_t i = cursor; i < input_length; i++) input_line[i - 1] = input_line[i];
+                    cursor--; input_length--;
+                }
+                input_line[input_length] = '\0';
+                shell_redraw_line(input_line, input_length, cursor);
+            } else shell_backspace(input_line, &input_length, &cursor);
             history_position = history_count;
             continue;
         }
@@ -3755,28 +4111,40 @@ static void shell_start(void)
             continue;
         }
 
-        /* Left Arrow */
+        /* Left Arrow / Shift selection / Ctrl word navigation */
         if (key == KEYBOARD_KEY_LEFT) {
-            if (cursor > 0) {
-                cursor--;
-                shell_print_cursor_left(1);
-            }
-
+            uint64_t old_cursor = cursor;
+            uint64_t next = angel_ctrl ? shell_word_left(input_line, cursor) :
+                            (cursor ? cursor - 1 : 0);
+            if (angel_shift) {
+                if (!shell_sel_active) { shell_sel_anchor = old_cursor; shell_sel_active = 1; }
+                shell_sel_end = next;
+            } else shell_selection_clear();
+            cursor = next;
+            shell_redraw_line(input_line, input_length, cursor);
             continue;
         }
 
-        /* Right Arrow */
+        /* Right Arrow / Shift selection / Ctrl word navigation */
         if (key == KEYBOARD_KEY_RIGHT) {
-            if (cursor < input_length) {
-                cursor++;
-                serial_write("\033[1C");
-            }
-
+            uint64_t old_cursor = cursor;
+            uint64_t next = angel_ctrl ? shell_word_right(input_line, input_length, cursor) :
+                            (cursor < input_length ? cursor + 1 : input_length);
+            if (angel_shift) {
+                if (!shell_sel_active) { shell_sel_anchor = old_cursor; shell_sel_active = 1; }
+                shell_sel_end = next;
+            } else shell_selection_clear();
+            cursor = next;
+            shell_redraw_line(input_line, input_length, cursor);
             continue;
         }
 
         /* Home */
         if (key == KEYBOARD_KEY_HOME) {
+            if (angel_shift) {
+                if (!shell_sel_active) { shell_sel_anchor = cursor; shell_sel_active = 1; }
+                shell_sel_end = 0;
+            } else shell_selection_clear();
             cursor = 0;
             shell_redraw_line(input_line, input_length, cursor);
             continue;
@@ -3784,6 +4152,10 @@ static void shell_start(void)
 
         /* End */
         if (key == KEYBOARD_KEY_END) {
+            if (angel_shift) {
+                if (!shell_sel_active) { shell_sel_anchor = cursor; shell_sel_active = 1; }
+                shell_sel_end = input_length;
+            } else shell_selection_clear();
             cursor = input_length;
             shell_redraw_line(input_line, input_length, cursor);
             continue;
@@ -3800,7 +4172,10 @@ static void shell_start(void)
         if (key < 32 || key > 126)
             continue;
 
-        /* Insert typed character */
+        /* Typing replaces the active selection. */
+        if (shell_sel_active) {
+            shell_selection_delete(input_line, &input_length, &cursor);
+        }
         shell_insert_character(
             input_line,
             &input_length,
@@ -4329,6 +4704,9 @@ void kernel_main(void)
     if (mouse_init()) {
         serial_write("[MOUSE] PS/2 mouse initialized.\n");
         pic_unmask_irq(12);
+    if (graphics_width() && graphics_height()) {
+        mouse_set_bounds((uint32_t)graphics_width(), (uint32_t)graphics_height());
+    }
         serial_write("[MOUSE] IRQ12 enabled.\n");
     } else {
         serial_write("[MOUSE] Mouse unavailable; continuing without mouse.\n");
@@ -4369,64 +4747,29 @@ void kernel_main(void)
     /* =====================================
        NETWORK DRIVER MANAGER
        ===================================== */
-
-    serial_write("\n========== NETWORK DRIVER MANAGER ==========\n");
-
-    int initialized_drivers = net_driver_manager_init();
-
-    serial_write("[NET] Registered drivers: ");
-    serial_write_number(
-        net_driver_manager_get_driver_count()
-    );
-    serial_write("\n");
-
-    serial_write("[NET] Detected controllers: ");
-    serial_write_number(
-        net_driver_manager_get_device_count()
-    );
-    serial_write("\n");
-
-    serial_write("[NET] Initialized drivers: ");
-    serial_write_number(
-        (uint32_t)initialized_drivers
-    );
-    serial_write("\n");
-
-    if (initialized_drivers > 0) {
-        const uint8_t *mac = rtl8139_get_mac_address();
-
-        if (mac) {
-            serial_write("\nRTL8139: initialized successfully\n");
-            serial_write("MAC: ");
-
-            for (int i = 0; i < 6; i++) {
-                char hex[] = "0123456789ABCDEF";
-                char mac_text[3];
-
-                mac_text[0] = hex[(mac[i] >> 4) & 0x0F];
-                mac_text[1] = hex[mac[i] & 0x0F];
-                mac_text[2] = '\0';
-
-                serial_write(mac_text);
-
-                if (i != 5)
-                    serial_write(":");
-            }
-
-            serial_write("\n");
-
-            if (net_init()) {
-                serial_write("[NET] Ethernet stack initialized.\n");
-            } else {
-                serial_write("[NET] Ethernet stack initialization failed.\n");
-            }
+       serial_write("\n========== NETWORK DRIVER MANAGER ==========\n");
+       int initialized_drivers = net_driver_manager_init();
+       serial_write("[NET] Registered drivers: ");
+       serial_write_number(net_driver_manager_get_driver_count());
+       serial_write("\n");
+       serial_write("[NET] Detected controllers: ");
+       serial_write_number(net_driver_manager_get_device_count());
+       serial_write("\n");
+       serial_write("[NET] Initialized drivers: ");
+       serial_write_number((uint32_t)initialized_drivers);
+       serial_write("\n");
+       if (initialized_drivers > 0) {
+        serial_write("\n[NET] Network controller initialized.\n");
+        if (net_init()) {
+            serial_write("[NET] Ethernet stack initialized.\n");
+            serial_write("[DHCP] Automatic configuration started.\n");
+        } else {
+            serial_write("[NET] Ethernet stack initialization failed.\n");
         }
     } else {
         serial_write("[NET] No supported network driver initialized.\n");
     }
-
     serial_write("\n");
-
 
     /* =====================================
        ANGELOS SPLASH SCREEN

@@ -631,6 +631,107 @@ static void console_cursor_draw(void)
    RENDER HISTORY
    ========================================= */
 
+
+static void console_render_view(void);
+
+static uint8_t console_selecting;
+static uint8_t console_selection_valid;
+static uint64_t console_sel_anchor_line, console_sel_anchor_col;
+static uint64_t console_sel_end_line, console_sel_end_col;
+
+static int console_cell_selected(uint64_t line, uint64_t col)
+{
+    if (!console_selection_valid) return 0;
+    uint64_t al = console_sel_anchor_line, ac = console_sel_anchor_col;
+    uint64_t bl = console_sel_end_line, bc = console_sel_end_col;
+    if (al > bl || (al == bl && ac > bc)) {
+        uint64_t t = al; al = bl; bl = t;
+        t = ac; ac = bc; bc = t;
+    }
+    return (line > al || (line == al && col >= ac)) &&
+           (line < bl || (line == bl && col <= bc));
+}
+
+void graphics_console_mouse_select(int32_t x, int32_t y, int pressed)
+{
+    if (!ready || width == 0 || height == 0) return;
+    uint64_t cols = console_columns(), rows = console_rows();
+    if (!cols || !rows) return;
+
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    uint64_t col = (uint64_t)x / CONSOLE_CHAR_WIDTH;
+    uint64_t row = (uint64_t)y / CONSOLE_CHAR_HEIGHT;
+    if (col >= cols) col = cols - 1;
+    if (row >= rows) row = rows - 1;
+
+    uint64_t line = console_display_top() + row;
+    if (line > console_line) line = console_line;
+    uint64_t oldest = console_oldest_line();
+    if (line < oldest) line = oldest;
+
+    if (pressed && !console_selecting) {
+        console_sel_anchor_line = line;
+        console_sel_anchor_col = col;
+        console_sel_end_line = line;
+        console_sel_end_col = col;
+        console_selection_valid = 1;
+        console_selecting = 1;
+    } else if (pressed && console_selecting) {
+        console_sel_end_line = line;
+        console_sel_end_col = col;
+        console_selection_valid = 1;
+    } else if (!pressed) {
+        console_selecting = 0;
+    }
+    console_render_view();
+}
+
+void graphics_console_selection_clear(void)
+{
+    console_selecting = 0;
+    console_selection_valid = 0;
+    console_render_view();
+}
+
+int graphics_console_selection_active(void)
+{
+    return console_selection_valid;
+}
+
+uint64_t graphics_console_selection_copy(char *out, uint64_t capacity)
+{
+    if (!out || capacity == 0 || !console_selection_valid) return 0;
+
+    uint64_t al = console_sel_anchor_line, ac = console_sel_anchor_col;
+    uint64_t bl = console_sel_end_line, bc = console_sel_end_col;
+    if (al > bl || (al == bl && ac > bc)) {
+        uint64_t t = al; al = bl; bl = t;
+        t = ac; ac = bc; bc = t;
+    }
+
+    uint64_t written = 0;
+    for (uint64_t line = al; line <= bl && written + 1 < capacity; line++) {
+        uint64_t index = line % CONSOLE_HISTORY_LINES;
+        uint64_t first = line == al ? ac : 0;
+        uint64_t last = line == bl ? bc : console_columns() - 1;
+        if (last >= console_columns()) last = console_columns() - 1;
+
+        uint64_t end = last + 1;
+        while (end > first && console_history[index][end - 1].character == ' ')
+            end--;
+
+        for (uint64_t col = first; col < end && written + 1 < capacity; col++) {
+            char ch = console_history[index][col].character;
+            out[written++] = ch ? ch : ' ';
+        }
+        if (line != bl && written + 1 < capacity)
+            out[written++] = '\n';
+    }
+    out[written] = '\0';
+    return written;
+}
+
 static void console_render_view(void)
 {
     if (!ready)
@@ -666,13 +767,23 @@ static void console_render_view(void)
             console_cell_t *cell =
                 &console_history[index][column];
 
-            draw_char(
-                column * CONSOLE_CHAR_WIDTH,
-                row * CONSOLE_CHAR_HEIGHT,
-                cell->character,
-                console_color_value(cell->foreground),
-                console_color_value(cell->background)
-            );
+            if (console_cell_selected(line, column)) {
+                draw_char(
+                    column * CONSOLE_CHAR_WIDTH,
+                    row * CONSOLE_CHAR_HEIGHT,
+                    cell->character,
+                    0x101827,
+                    0x35B8A5
+                );
+            } else {
+                draw_char(
+                    column * CONSOLE_CHAR_WIDTH,
+                    row * CONSOLE_CHAR_HEIGHT,
+                    cell->character,
+                    console_color_value(cell->foreground),
+                    console_color_value(cell->background)
+                );
+            }
         }
     }
 

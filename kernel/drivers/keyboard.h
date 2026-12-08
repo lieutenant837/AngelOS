@@ -16,6 +16,10 @@
 #define KEYBOARD_KEY_PAGE_DOWN 0x108
 
 int keyboard_init(void);
+int keyboard_shift_down(void);
+int keyboard_control_down(void);
+int keyboard_alt_down(void);
+int keyboard_caps_lock_on(void);
 
 /*
  * Returns an ASCII character or a KEYBOARD_KEY_* event.

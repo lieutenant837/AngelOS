@@ -67,4 +67,8 @@ void graphics_console_putchar(char c);
 void graphics_console_write(const char *text);
 void graphics_console_scroll(int lines);
 void graphics_console_update_cursor(uint64_t ticks);
+void graphics_console_mouse_select(int32_t x, int32_t y, int pressed);
+uint64_t graphics_console_selection_copy(char *out, uint64_t capacity);
+void graphics_console_selection_clear(void);
+int graphics_console_selection_active(void);
 #endif
