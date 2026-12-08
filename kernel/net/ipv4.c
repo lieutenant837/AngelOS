@@ -1,3 +1,4 @@
+
 #include <stdint.h>
 
 #include "ipv4.h"
@@ -5,6 +6,7 @@
 #include "arp.h"
 #include "icmp.h"
 #include "udp.h"
+#include "tcp.h"
 
 #define IPV4_HEADER_SIZE 20
 #define IPV4_MAX_PACKET  1500
@@ -14,6 +16,7 @@
 
 static uint32_t ipv4_local_ip;
 static uint32_t ipv4_gateway_ip;
+static uint32_t ipv4_subnet_mask = 0xFFFFFF00U;
 static uint16_t ipv4_identification;
 
 static void ipv4_copy(
@@ -66,9 +69,8 @@ static uint16_t ipv4_checksum(
 {
     uint32_t sum = 0;
 
-    for (uint16_t i = 0; i + 1 < length; i += 2) {
+    for (uint16_t i = 0; i + 1 < length; i += 2)
         sum += ((uint16_t)data[i] << 8) | data[i + 1];
-    }
 
     if (length & 1)
         sum += (uint16_t)data[length - 1] << 8;
@@ -79,11 +81,42 @@ static uint16_t ipv4_checksum(
     return (uint16_t)~sum;
 }
 
+static int ipv4_mask_is_valid(uint32_t mask)
+{
+    if (mask == 0)
+        return 0;
+
+    uint32_t inverse = ~mask;
+
+    /* A valid mask has contiguous one bits followed by zero bits. */
+    return (inverse & (inverse + 1U)) == 0;
+}
+
 void ipv4_init(uint32_t local_ip, uint32_t gateway_ip)
 {
     ipv4_local_ip = local_ip;
     ipv4_gateway_ip = gateway_ip;
+
+    /* Default configuration until DHCP supplies a subnet mask. */
+    ipv4_subnet_mask = 0xFFFFFF00U;
+
     ipv4_identification = 1;
+}
+
+void ipv4_set_gateway(uint32_t gateway_ip)
+{
+    ipv4_gateway_ip = gateway_ip;
+}
+
+void ipv4_set_local_ip(uint32_t local_ip)
+{
+    ipv4_local_ip = local_ip;
+}
+
+void ipv4_set_subnet_mask(uint32_t subnet_mask)
+{
+    if (ipv4_mask_is_valid(subnet_mask))
+        ipv4_subnet_mask = subnet_mask;
 }
 
 uint32_t ipv4_get_local_ip(void)
@@ -96,6 +129,11 @@ uint32_t ipv4_get_gateway_ip(void)
     return ipv4_gateway_ip;
 }
 
+uint32_t ipv4_get_subnet_mask(void)
+{
+    return ipv4_subnet_mask;
+}
+
 int ipv4_send(
     uint32_t destination_ip,
     uint8_t protocol,
@@ -103,7 +141,9 @@ int ipv4_send(
     uint16_t length
 )
 {
-    if (destination_ip == 0 ||
+    if (ipv4_local_ip == 0 ||
+        destination_ip == 0 ||
+        destination_ip == 0xFFFFFFFFU ||
         (payload == 0 && length != 0) ||
         length > IPV4_MAX_PACKET - IPV4_HEADER_SIZE) {
         return 0;
@@ -111,17 +151,15 @@ int ipv4_send(
 
     uint32_t next_hop;
 
-    /*
-     * AngelOS currently uses a /24 subnet.
-     * Local destinations are resolved directly.
-     * Other destinations go through the gateway.
-     */
-    if ((destination_ip & 0xFFFFFF00U) ==
-        (ipv4_local_ip & 0xFFFFFF00U)) {
+    if ((destination_ip & ipv4_subnet_mask) ==
+        (ipv4_local_ip & ipv4_subnet_mask)) {
         next_hop = destination_ip;
     } else {
         next_hop = ipv4_gateway_ip;
     }
+
+    if (next_hop == 0)
+        return 0;
 
     uint8_t destination_mac[6];
 
@@ -140,10 +178,7 @@ int ipv4_send(
     packet[1] = 0;
 
     ipv4_write16(packet + 2, total_length);
-
     ipv4_write16(packet + 4, ipv4_identification++);
-
-    /* Don't fragment. */
     ipv4_write16(packet + 6, 0x4000);
 
     packet[8] = IPV4_TTL;
@@ -196,8 +231,7 @@ int ipv4_send_broadcast(
 
     ipv4_write16(packet + 2, total_length);
     ipv4_write16(packet + 4, ipv4_identification++);
-
-    ipv4_write16(packet + 6, 0x4000);
+    ipv4_write16(packet + 6, 0x0000);
 
     packet[8] = IPV4_TTL;
     packet[9] = protocol;
@@ -210,13 +244,8 @@ int ipv4_send_broadcast(
         ipv4_checksum(packet, IPV4_HEADER_SIZE)
     );
 
-    if (length != 0) {
-        ipv4_copy(
-            packet + IPV4_HEADER_SIZE,
-            payload,
-            length
-        );
-    }
+    if (length != 0)
+        ipv4_copy(packet + IPV4_HEADER_SIZE, payload, length);
 
     return ethernet_transmit(
         broadcast_mac,
@@ -225,6 +254,7 @@ int ipv4_send_broadcast(
         total_length
     );
 }
+
 
 void ipv4_receive(
     const uint8_t *packet,
@@ -253,28 +283,43 @@ void ipv4_receive(
     if (ipv4_checksum(packet, header_length) != 0)
         return;
 
-    uint32_t destination_ip = ipv4_read32(packet + 16);
-
-    if (destination_ip != ipv4_local_ip &&
-        destination_ip != 0xFFFFFFFFU) {
-        return;
-    }
-
-    /*
-     * Fragmented packets are not supported yet.
-     */
     uint16_t fragment = ipv4_read16(packet + 6);
 
+    /* Fragmented packets are not supported yet. */
     if (fragment & 0x3FFF)
         return;
 
     uint8_t protocol = packet[9];
 
     uint32_t source_ip = ipv4_read32(packet + 12);
+    uint32_t destination_ip = ipv4_read32(packet + 16);
 
     const uint8_t *payload = packet + header_length;
-
     uint16_t payload_length = total_length - header_length;
+
+    int accepted_destination =
+        destination_ip == ipv4_local_ip ||
+        destination_ip == 0xFFFFFFFFU;
+
+    /*
+     * DHCP may receive a unicast response to yiaddr
+     * before the client has configured its address.
+     */
+    if (!accepted_destination &&
+        ipv4_local_ip == 0 &&
+        protocol == IPV4_PROTOCOL_UDP &&
+        payload_length >= 4) {
+
+        uint16_t udp_destination_port =
+            ipv4_read16(payload + 2);
+
+        if (udp_destination_port == 68)
+            accepted_destination = 1;
+    }
+
+    if (!accepted_destination)
+        return;
+
     if (protocol == IPV4_PROTOCOL_ICMP) {
         icmp_receive(
             source_ip,
@@ -284,6 +329,13 @@ void ipv4_receive(
     }
     else if (protocol == IPV4_PROTOCOL_UDP) {
         udp_receive(
+            source_ip,
+            payload,
+            payload_length
+        );
+    }
+    else if (protocol == IPV4_PROTOCOL_TCP) {
+        tcp_receive(
             source_ip,
             payload,
             payload_length

@@ -1,3 +1,4 @@
+
 #include <stdint.h>
 
 #include "udp.h"
@@ -5,7 +6,16 @@
 
 #define UDP_MAX_PAYLOAD 1472
 
-static udp_receive_handler_t udp_handler;
+struct udp_handler_entry {
+    uint16_t port;
+    udp_receive_handler_t handler;
+    uint8_t active;
+};
+
+static struct udp_handler_entry udp_handlers[UDP_MAX_HANDLERS];
+
+/* Legacy fallback handler. */
+static udp_receive_handler_t udp_default_handler;
 
 static uint32_t udp_tx_count;
 static uint32_t udp_rx_count;
@@ -44,15 +54,12 @@ static int udp_send_internal(
     udp_write16(packet + 2, destination_port);
     udp_write16(packet + 4, UDP_HEADER_SIZE + length);
 
-    /*
-     * A zero UDP checksum is legal for IPv4.
-     */
+    /* Zero UDP checksum is valid for IPv4. */
     packet[6] = 0;
     packet[7] = 0;
 
-    for (uint16_t i = 0; i < length; i++) {
+    for (uint16_t i = 0; i < length; i++)
         packet[UDP_HEADER_SIZE + i] = payload[i];
-    }
 
     int result;
 
@@ -72,23 +79,81 @@ static int udp_send_internal(
         );
     }
 
-    if (result) {
+    if (result)
         udp_tx_count++;
-    }
 
     return result;
 }
 
 void udp_init(void)
 {
-    udp_handler = 0;
+    udp_default_handler = 0;
+
+    for (uint32_t i = 0; i < UDP_MAX_HANDLERS; i++) {
+        udp_handlers[i].port = 0;
+        udp_handlers[i].handler = 0;
+        udp_handlers[i].active = 0;
+    }
+
     udp_tx_count = 0;
     udp_rx_count = 0;
 }
 
 void udp_set_receive_handler(udp_receive_handler_t handler)
 {
-    udp_handler = handler;
+    udp_default_handler = handler;
+}
+
+int udp_register_receive_handler(
+    uint16_t destination_port,
+    udp_receive_handler_t handler
+)
+{
+    if (destination_port == 0 || handler == 0)
+        return 0;
+
+    int free_slot = -1;
+
+    for (uint32_t i = 0; i < UDP_MAX_HANDLERS; i++) {
+        if (udp_handlers[i].active &&
+            udp_handlers[i].port == destination_port) {
+
+            udp_handlers[i].handler = handler;
+            return 1;
+        }
+
+        if (!udp_handlers[i].active && free_slot < 0)
+            free_slot = (int)i;
+    }
+
+    if (free_slot < 0)
+        return 0;
+
+    udp_handlers[free_slot].port = destination_port;
+    udp_handlers[free_slot].handler = handler;
+    udp_handlers[free_slot].active = 1;
+
+    return 1;
+}
+
+int udp_unregister_receive_handler(uint16_t destination_port)
+{
+    if (destination_port == 0)
+        return 0;
+
+    for (uint32_t i = 0; i < UDP_MAX_HANDLERS; i++) {
+        if (udp_handlers[i].active &&
+            udp_handlers[i].port == destination_port) {
+
+            udp_handlers[i].active = 0;
+            udp_handlers[i].port = 0;
+            udp_handlers[i].handler = 0;
+
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 int udp_send(
@@ -135,9 +200,8 @@ void udp_receive(
     uint16_t length
 )
 {
-    if (packet == 0 || length < UDP_HEADER_SIZE) {
+    if (!packet || length < UDP_HEADER_SIZE)
         return;
-    }
 
     uint16_t source_port = udp_read16(packet);
     uint16_t destination_port = udp_read16(packet + 2);
@@ -152,13 +216,35 @@ void udp_receive(
 
     udp_rx_count++;
 
-    if (udp_handler != 0) {
-        udp_handler(
+    const uint8_t *payload = packet + UDP_HEADER_SIZE;
+    uint16_t payload_length = udp_length - UDP_HEADER_SIZE;
+
+    /* First dispatch to the matching port handler. */
+    for (uint32_t i = 0; i < UDP_MAX_HANDLERS; i++) {
+        if (udp_handlers[i].active &&
+            udp_handlers[i].port == destination_port &&
+            udp_handlers[i].handler != 0) {
+
+            udp_handlers[i].handler(
+                source_ip,
+                source_port,
+                destination_port,
+                payload,
+                payload_length
+            );
+
+            return;
+        }
+    }
+
+    /* Fall back to the legacy handler if no port matches. */
+    if (udp_default_handler) {
+        udp_default_handler(
             source_ip,
             source_port,
             destination_port,
-            packet + UDP_HEADER_SIZE,
-            udp_length - UDP_HEADER_SIZE
+            payload,
+            payload_length
         );
     }
 }

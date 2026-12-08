@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 #include "../drivers/rtl8139.h"
+#include "../drivers/e1000.h"
 
 static struct net_device devices[NETDEV_MAX_DEVICES];
 
@@ -25,6 +26,8 @@ static void copy_string(char *dst, const char *src, uint32_t capacity)
     dst[i] = '\0';
 }
 
+/* RTL8139 adapters */
+
 static int rtl8139_transmit_adapter(
     void *context,
     const uint8_t *buffer,
@@ -43,6 +46,28 @@ static int rtl8139_receive_adapter(
 {
     (void)context;
     return rtl8139_receive(buffer, capacity);
+}
+
+/* Intel E1000 adapters */
+
+static int e1000_transmit_adapter(
+    void *context,
+    const uint8_t *buffer,
+    uint16_t length
+)
+{
+    (void)context;
+    return e1000_transmit(buffer, length);
+}
+
+static int e1000_receive_adapter(
+    void *context,
+    uint8_t *buffer,
+    uint16_t capacity
+)
+{
+    (void)context;
+    return e1000_receive(buffer, capacity);
 }
 
 int netdev_register(
@@ -89,21 +114,42 @@ int netdev_init(void)
 
     netdev_initialized = 1;
 
-    if (!rtl8139_is_initialized())
-        return 0;
+    int initialized_count = 0;
 
-    const uint8_t *mac = rtl8139_get_mac_address();
+    /* Register RTL8139 if available. */
+    if (rtl8139_is_initialized()) {
+        const uint8_t *mac = rtl8139_get_mac_address();
 
-    if (!mac)
-        return 0;
+        if (mac &&
+            netdev_register(
+                "rtl8139",
+                mac,
+                NULL,
+                rtl8139_transmit_adapter,
+                rtl8139_receive_adapter
+            ) == 0) {
+            initialized_count++;
+        }
+    }
 
-    return netdev_register(
-        "rtl8139",
-        mac,
-        NULL,
-        rtl8139_transmit_adapter,
-        rtl8139_receive_adapter
-    ) == 0;
+    /* Register Intel E1000 if available. */
+    if (e1000_is_initialized()) {
+        uint8_t mac[6];
+
+        e1000_get_mac_address(mac);
+
+        if (netdev_register(
+                "e1000",
+                mac,
+                NULL,
+                e1000_transmit_adapter,
+                e1000_receive_adapter
+            ) == 0) {
+            initialized_count++;
+        }
+    }
+
+    return initialized_count > 0;
 }
 
 uint32_t netdev_get_count(void)

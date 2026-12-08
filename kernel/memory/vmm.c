@@ -696,6 +696,212 @@ int vmm_map_hhdm_page(uint64_t physical_address)
     return 1;
 }
 
+static int split_hhdm_1g_page(volatile uint64_t *entry)
+{
+    uint64_t old = *entry;
+
+    if (!(old & VMM_PAGE_PRESENT) ||
+        !(old & VMM_PAGE_HUGE)) {
+        return 0;
+    }
+
+    uint64_t pd_physical = allocate_page_table();
+
+    if (pd_physical == 0) {
+        return 0;
+    }
+
+    volatile uint64_t *pd = get_page_table(pd_physical);
+
+    if (pd == 0) {
+        pmm_free_page_owned(
+            pd_physical,
+            PMM_PAGE_OWNER_PAGE_TABLE
+        );
+        return 0;
+    }
+
+    uint64_t base = old & 0x000FFFFFC0000000ULL;
+    uint64_t flags = old & ~0x000FFFFFC0000000ULL;
+
+    for (uint64_t i = 0; i < PAGE_ENTRIES; i++) {
+        pd[i] = (base + i * 0x200000ULL) | flags;
+    }
+
+    uint64_t parent_flags =
+        old & (VMM_PAGE_PRESENT |
+               VMM_PAGE_WRITABLE |
+               VMM_PAGE_USER |
+               VMM_PAGE_PWT |
+               VMM_PAGE_PCD |
+               (1ULL << 5) |
+               VMM_PAGE_NX);
+
+    *entry = pd_physical | parent_flags;
+
+    return 1;
+}
+
+static int split_hhdm_2m_page(volatile uint64_t *entry)
+{
+    uint64_t old = *entry;
+
+    if (!(old & VMM_PAGE_PRESENT) ||
+        !(old & VMM_PAGE_HUGE)) {
+        return 0;
+    }
+
+    uint64_t pt_physical = allocate_page_table();
+
+    if (pt_physical == 0) {
+        return 0;
+    }
+
+    volatile uint64_t *pt = get_page_table(pt_physical);
+
+    if (pt == 0) {
+        pmm_free_page_owned(
+            pt_physical,
+            PMM_PAGE_OWNER_PAGE_TABLE
+        );
+        return 0;
+    }
+
+    uint64_t base = old & 0x000FFFFFFFE00000ULL;
+
+    uint64_t flags =
+        old & ~(0x000FFFFFFFE00000ULL |
+                (1ULL << 12) |
+                VMM_PAGE_HUGE);
+
+    /* Convert the huge-page PAT bit to the 4 KB PAT bit. */
+    if (old & (1ULL << 12)) {
+        flags |= (1ULL << 7);
+    }
+
+    for (uint64_t i = 0; i < PAGE_ENTRIES; i++) {
+        pt[i] = (base + i * PAGE_SIZE_4K) | flags;
+    }
+
+    uint64_t parent_flags =
+        old & (VMM_PAGE_PRESENT |
+               VMM_PAGE_WRITABLE |
+               VMM_PAGE_USER |
+               VMM_PAGE_PWT |
+               VMM_PAGE_PCD |
+               (1ULL << 5) |
+               VMM_PAGE_NX);
+
+    *entry = pt_physical | parent_flags;
+
+    return 1;
+}
+
+int vmm_map_hhdm_page_uncached(uint64_t physical_address)
+{
+    if (!vmm_initialized) {
+        return 0;
+    }
+
+    physical_address &= ~(PAGE_SIZE_4K - 1);
+
+    if ((physical_address & ~PAGE_ADDRESS_MASK) ||
+        physical_address > UINTPTR_MAX - hhdm_offset) {
+        return 0;
+    }
+
+    uintptr_t virtual_address =
+        (uintptr_t)(hhdm_offset + physical_address);
+
+    struct vmm_mapping_info info;
+
+    if (!vmm_get_mapping(virtual_address, &info)) {
+        return 0;
+    }
+
+    if (!info.mapped) {
+        if (!vmm_map_hhdm_page(physical_address)) {
+            return 0;
+        }
+    }
+
+    uint64_t pml4_index =
+        ((uint64_t)virtual_address >> 39) & 0x1FF;
+
+    uint64_t pdpt_index =
+        ((uint64_t)virtual_address >> 30) & 0x1FF;
+
+    uint64_t pd_index =
+        ((uint64_t)virtual_address >> 21) & 0x1FF;
+
+    uint64_t pt_index =
+        ((uint64_t)virtual_address >> 12) & 0x1FF;
+
+    volatile uint64_t *pml4 =
+        get_page_table(vmm_get_current_pml4());
+
+    if (pml4 == 0 ||
+        !(pml4[pml4_index] & VMM_PAGE_PRESENT)) {
+        return 0;
+    }
+
+    volatile uint64_t *pdpt =
+        get_page_table(pml4[pml4_index] & PAGE_ADDRESS_MASK);
+
+    if (pdpt == 0 ||
+        !(pdpt[pdpt_index] & VMM_PAGE_PRESENT)) {
+        return 0;
+    }
+
+    /* Split a 1 GB mapping if necessary. */
+    if (pdpt[pdpt_index] & VMM_PAGE_HUGE) {
+        if (!split_hhdm_1g_page(&pdpt[pdpt_index])) {
+            return 0;
+        }
+    }
+
+    volatile uint64_t *pd =
+        get_page_table(pdpt[pdpt_index] & PAGE_ADDRESS_MASK);
+
+    if (pd == 0 ||
+        !(pd[pd_index] & VMM_PAGE_PRESENT)) {
+        return 0;
+    }
+
+    /* Split a 2 MB mapping if necessary. */
+    if (pd[pd_index] & VMM_PAGE_HUGE) {
+        if (!split_hhdm_2m_page(&pd[pd_index])) {
+            return 0;
+        }
+    }
+
+    volatile uint64_t *pt =
+        get_page_table(pd[pd_index] & PAGE_ADDRESS_MASK);
+
+    if (pt == 0 ||
+        !(pt[pt_index] & VMM_PAGE_PRESENT)) {
+        return 0;
+    }
+
+    if ((pt[pt_index] & PAGE_ADDRESS_MASK) != physical_address) {
+        return 0;
+    }
+
+    /* Mark the device's 4 KB page uncached. */
+    pt[pt_index] |= VMM_PAGE_PCD | VMM_PAGE_PWT;
+
+    __asm__ volatile (
+        "invlpg (%0)"
+        :
+        : "r"(virtual_address)
+        : "memory"
+    );
+
+    return 1;
+}
+
+
+
 int vmm_address_space_create(struct vmm_address_space *space)
 {
     if (!vmm_initialized ||

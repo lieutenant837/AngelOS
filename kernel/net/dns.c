@@ -4,7 +4,8 @@
 #include "udp.h"
 #include "net.h"
 
-#define DNS_SERVER_IP       0x0A000203U
+#define DNS_DEFAULT_SERVER_IP 0x0A000203U
+static uint32_t dns_server_ip = DNS_DEFAULT_SERVER_IP;
 #define DNS_SERVER_PORT     53
 #define DNS_CLIENT_PORT     53000
 
@@ -289,7 +290,7 @@ static void dns_receive_handler(
     if (!dns_waiting || payload == 0)
         return;
 
-    if (source_ip != DNS_SERVER_IP ||
+    if (source_ip != dns_server_ip ||
         source_port != DNS_SERVER_PORT ||
         destination_port != DNS_CLIENT_PORT) {
         return;
@@ -371,6 +372,25 @@ static void dns_receive_handler(
     dns_finished = 1;
 }
 
+void dns_set_server(uint32_t server_ip)
+{
+    if (server_ip == 0)
+        return;
+
+    if (dns_server_ip != server_ip) {
+        dns_server_ip = server_ip;
+
+        /* Clear cached results after a network change. */
+        for (uint32_t i = 0; i < DNS_CACHE_SIZE; i++)
+            dns_cache[i].valid = 0;
+    }
+}
+
+uint32_t dns_get_server(void)
+{
+    return dns_server_ip;
+}
+
 void dns_init(void)
 {
     for (uint32_t i = 0; i < DNS_CACHE_SIZE; i++)
@@ -380,8 +400,11 @@ void dns_init(void)
     dns_finished = 0;
     dns_success = 0;
     dns_result = 0;
-
-    udp_set_receive_handler(dns_receive_handler);
+    if (!udp_register_receive_handler(
+        DNS_CLIENT_PORT,
+        dns_receive_handler)) {
+        return;
+    }
 }
 
 int dns_resolve(
@@ -446,7 +469,7 @@ int dns_resolve(
                 poll % 1000000U == 0)) {
 
             if (udp_send(
-                    DNS_SERVER_IP,
+                    dns_server_ip,
                     DNS_CLIENT_PORT,
                     DNS_SERVER_PORT,
                     packet,

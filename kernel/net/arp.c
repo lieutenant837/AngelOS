@@ -1,9 +1,9 @@
+
 #include <stdint.h>
 
 #include "arp.h"
 #include "ethernet.h"
-
-#include "../drivers/rtl8139.h"
+#include "netdev.h"
 
 #define ARP_PACKET_SIZE 28
 
@@ -28,6 +28,20 @@ static const uint8_t arp_broadcast_mac[6] = {
     0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF
 };
+
+static const uint8_t *arp_get_mac_address(void)
+{
+    struct net_device *device = netdev_get_default();
+
+    if (!device ||
+        !device->initialized ||
+        !device->active ||
+        device->status != NETDEV_STATUS_UP) {
+        return 0;
+    }
+
+    return device->mac_address;
+}
 
 static uint16_t arp_read16(const uint8_t *p)
 {
@@ -62,8 +76,29 @@ static void arp_copy(
     uint32_t length
 )
 {
+    if (!destination || !source)
+        return;
+
     for (uint32_t i = 0; i < length; i++)
         destination[i] = source[i];
+}
+
+static int arp_mac_is_valid(const uint8_t *mac)
+{
+    if (!mac)
+        return 0;
+
+    uint8_t all_zero = 1;
+
+    for (uint32_t i = 0; i < 6; i++) {
+        if (mac[i] != 0)
+            all_zero = 0;
+    }
+
+    if (all_zero || (mac[0] & 1))
+        return 0;
+
+    return 1;
 }
 
 static void arp_cache_insert(
@@ -71,13 +106,18 @@ static void arp_cache_insert(
     const uint8_t *mac
 )
 {
-    if (ip == 0 || mac == 0)
+    if (ip == 0 ||
+        ip == 0xFFFFFFFFU ||
+        ip == arp_local_ip ||
+        !arp_mac_is_valid(mac)) {
         return;
+    }
 
     int slot = -1;
 
     for (uint32_t i = 0; i < ARP_CACHE_SIZE; i++) {
-        if (arp_cache[i].valid && arp_cache[i].ip == ip) {
+        if (arp_cache[i].valid &&
+            arp_cache[i].ip == ip) {
             slot = (int)i;
             break;
         }
@@ -103,7 +143,7 @@ static void arp_cache_insert(
     arp_cache[slot].valid = 1;
 }
 
-void arp_init(uint32_t local_ip)
+void arp_clear_cache(void)
 {
     for (uint32_t i = 0; i < ARP_CACHE_SIZE; i++) {
         arp_cache[i].valid = 0;
@@ -111,16 +151,39 @@ void arp_init(uint32_t local_ip)
     }
 
     arp_entry_count = 0;
+}
+
+void arp_init(uint32_t local_ip)
+{
+    arp_clear_cache();
     arp_local_ip = local_ip;
+}
+
+void arp_set_local_ip(uint32_t local_ip)
+{
+    if (arp_local_ip == local_ip)
+        return;
+
+    arp_local_ip = local_ip;
+
+    /* Old entries may belong to the previous network configuration. */
+    arp_clear_cache();
+}
+
+uint32_t arp_get_local_ip(void)
+{
+    return arp_local_ip;
 }
 
 int arp_lookup(uint32_t ip, uint8_t *mac)
 {
-    if (mac == 0)
+    if (!mac || ip == 0)
         return 0;
 
     for (uint32_t i = 0; i < ARP_CACHE_SIZE; i++) {
-        if (arp_cache[i].valid && arp_cache[i].ip == ip) {
+        if (arp_cache[i].valid &&
+            arp_cache[i].ip == ip) {
+
             arp_copy(mac, arp_cache[i].mac, 6);
             return 1;
         }
@@ -134,15 +197,17 @@ int arp_request(
     uint32_t target_ip
 )
 {
-    if (target_ip == 0)
+    if (target_ip == 0 ||
+        target_ip == 0xFFFFFFFFU) {
+        return 0;
+    }
+
+    const uint8_t *mac = arp_get_mac_address();
+
+    if (!mac || !arp_mac_is_valid(mac))
         return 0;
 
-    uint8_t packet[ARP_PACKET_SIZE];
-
-    for (uint32_t i = 0; i < sizeof(packet); i++)
-        packet[i] = 0;
-
-    const uint8_t *mac = rtl8139_get_mac_address();
+    uint8_t packet[ARP_PACKET_SIZE] = {0};
 
     arp_write16(packet + 0, ARP_HTYPE_ETHERNET);
     arp_write16(packet + 2, ARP_PTYPE_IPV4);
@@ -155,7 +220,6 @@ int arp_request(
     arp_copy(packet + 8, mac, 6);
     arp_write32(packet + 14, sender_ip);
 
-    /* Target MAC is unknown. */
     arp_write32(packet + 24, target_ip);
 
     return ethernet_transmit(
@@ -171,12 +235,18 @@ static void arp_send_reply(
     uint32_t destination_ip
 )
 {
-    uint8_t packet[ARP_PACKET_SIZE];
+    if (arp_local_ip == 0 ||
+        !arp_mac_is_valid(destination_mac) ||
+        destination_ip == 0) {
+        return;
+    }
 
-    for (uint32_t i = 0; i < sizeof(packet); i++)
-        packet[i] = 0;
+    const uint8_t *mac = arp_get_mac_address();
 
-    const uint8_t *mac = rtl8139_get_mac_address();
+    if (!mac || !arp_mac_is_valid(mac))
+        return;
+
+    uint8_t packet[ARP_PACKET_SIZE] = {0};
 
     arp_write16(packet + 0, ARP_HTYPE_ETHERNET);
     arp_write16(packet + 2, ARP_PTYPE_IPV4);
@@ -206,8 +276,8 @@ void arp_receive(
     const uint8_t *ethernet_source
 )
 {
-    if (packet == 0 ||
-        ethernet_source == 0 ||
+    if (!packet ||
+        !ethernet_source ||
         length < ARP_PACKET_SIZE) {
         return;
     }
@@ -221,17 +291,35 @@ void arp_receive(
 
     uint16_t operation = arp_read16(packet + 6);
 
-    if (operation != ARP_REQUEST && operation != ARP_REPLY)
+    if (operation != ARP_REQUEST &&
+        operation != ARP_REPLY) {
         return;
+    }
 
     uint32_t sender_ip = arp_read32(packet + 14);
     uint32_t target_ip = arp_read32(packet + 24);
 
     const uint8_t *sender_mac = packet + 8;
 
+    if (!arp_mac_is_valid(sender_mac) ||
+        !arp_mac_is_valid(ethernet_source)) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < 6; i++) {
+        if (sender_mac[i] != ethernet_source[i])
+            return;
+    }
+
+    if (sender_ip == arp_local_ip && arp_local_ip != 0)
+        return;
+
     arp_cache_insert(sender_ip, sender_mac);
 
-    if (operation == ARP_REQUEST && target_ip == arp_local_ip) {
+    if (operation == ARP_REQUEST &&
+        arp_local_ip != 0 &&
+        target_ip == arp_local_ip) {
+
         arp_send_reply(sender_mac, sender_ip);
     }
 }

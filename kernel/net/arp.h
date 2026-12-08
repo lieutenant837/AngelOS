@@ -1,3 +1,4 @@
+
 #ifndef ANGEL_NET_ARP_H
 #define ANGEL_NET_ARP_H
 
@@ -6,6 +7,10 @@
 #define ARP_CACHE_SIZE 32
 
 void arp_init(uint32_t local_ip);
+
+void arp_set_local_ip(uint32_t local_ip);
+uint32_t arp_get_local_ip(void);
+void arp_clear_cache(void);
 
 int arp_request(
     uint32_t sender_ip,

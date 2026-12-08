@@ -1,9 +1,11 @@
+
 #ifndef ANGEL_NET_UDP_H
 #define ANGEL_NET_UDP_H
 
 #include <stdint.h>
 
 #define UDP_HEADER_SIZE 8
+#define UDP_MAX_HANDLERS 8
 
 typedef void (*udp_receive_handler_t)(
     uint32_t source_ip,
@@ -16,6 +18,15 @@ typedef void (*udp_receive_handler_t)(
 void udp_init(void);
 
 void udp_set_receive_handler(udp_receive_handler_t handler);
+
+int udp_register_receive_handler(
+    uint16_t destination_port,
+    udp_receive_handler_t handler
+);
+
+int udp_unregister_receive_handler(
+    uint16_t destination_port
+);
 
 int udp_send(
     uint32_t destination_ip,

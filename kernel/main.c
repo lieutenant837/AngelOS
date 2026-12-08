@@ -25,6 +25,7 @@
 #include "net/ipv4.h"
 #include "net/icmp.h"
 #include "net/dns.h"
+#include "net/tcp.h"
 #include "net/netdev.h"
 #include "net/discovery.h"
 #include "net/driver_manager.h"
@@ -3098,6 +3099,157 @@ static void shell_dispatch(int argc, char *argv[])
                         }
                     }
                 }
+            }
+        }
+
+        else if (shell_equals(argv[1], "tcp")) {
+            if (argc >= 3 && shell_equals(argv[2], "status")) {
+                net_poll();
+
+                uint32_t count = tcp_get_connection_count();
+
+                serial_write("\n========== TCP CONNECTIONS ==========\n");
+                serial_write("Active connections: ");
+                serial_write_number(count);
+                serial_write("\n");
+
+                for (uint32_t i = 0; i < count; i++) {
+                    struct tcp_connection connection;
+
+                    if (!tcp_get_connection(i, &connection))
+                        continue;
+
+                    serial_write("\n[");
+                    serial_write_number(i);
+                    serial_write("] ");
+
+                    serial_write("Remote: ");
+                    serial_write_number((connection.remote_ip >> 24) & 255);
+                    serial_write_char('.');
+                    serial_write_number((connection.remote_ip >> 16) & 255);
+                    serial_write_char('.');
+                    serial_write_number((connection.remote_ip >> 8) & 255);
+                    serial_write_char('.');
+                    serial_write_number(connection.remote_ip & 255);
+
+                    serial_write_char(':');
+                    serial_write_number(connection.remote_port);
+
+                    serial_write("\n    Local port: ");
+                    serial_write_number(connection.local_port);
+
+                    serial_write("\n    State: ");
+
+                    switch (connection.state) {
+                        case TCP_STATE_SYN_SENT:
+                            serial_write("SYN_SENT");
+                            break;
+                        case TCP_STATE_SYN_RECEIVED:
+                            serial_write("SYN_RECEIVED");
+                            break;
+                        case TCP_STATE_ESTABLISHED:
+                            serial_write("ESTABLISHED");
+                            break;
+                        case TCP_STATE_FIN_WAIT:
+                            serial_write("FIN_WAIT");
+                            break;
+                        case TCP_STATE_CLOSE_WAIT:
+                            serial_write("CLOSE_WAIT");
+                            break;
+                        case TCP_STATE_LAST_ACK:
+                            serial_write("LAST_ACK");
+                            break;
+                        case TCP_STATE_TIME_WAIT:
+                            serial_write("TIME_WAIT");
+                            break;
+                        default:
+                            serial_write("CLOSED/UNKNOWN");
+                            break;
+                    }
+
+                    serial_write("\n    TX bytes: ");
+                    serial_write_number(connection.tx_bytes);
+                    serial_write("\n    RX bytes: ");
+                    serial_write_number(connection.rx_bytes);
+                    serial_write("\n");
+                }
+
+                serial_write("\n=====================================\n\n");
+            }
+            else if (argc >= 4) {
+                uint32_t destination_ip;
+                uint32_t destination_port;
+
+                if (!shell_parse_ipv4(argv[2], &destination_ip) ||
+                    !shell_parse_u32(argv[3], &destination_port) ||
+                    destination_port == 0 ||
+                    destination_port > 65535) {
+                    serial_write("\nUsage: net tcp <IPv4-address> <port>\n\n");
+                    shell_last_status = SHELL_STATUS_FAILURE;
+                }
+                else {
+                    uint16_t local_port = 0;
+
+                    serial_write("\n[TCP] Connecting to ");
+
+                    serial_write_number((destination_ip >> 24) & 255);
+                    serial_write_char('.');
+                    serial_write_number((destination_ip >> 16) & 255);
+                    serial_write_char('.');
+                    serial_write_number((destination_ip >> 8) & 255);
+                    serial_write_char('.');
+                    serial_write_number(destination_ip & 255);
+
+                    serial_write_char(':');
+                    serial_write_number(destination_port);
+                    serial_write("\n");
+
+                    if (!tcp_connect_ex(
+                        destination_ip,
+                        (uint16_t)destination_port,
+                        &local_port
+                    )) {
+                        serial_write("[TCP] Could not start connection.\n\n");
+                        shell_last_status = SHELL_STATUS_FAILURE;
+                    }
+                    else {
+                        /* Poll for incoming handshake packets. */
+                        for (uint32_t i = 0; i < 50000; i++)
+                            net_poll();
+
+                        int state = tcp_get_state(
+                            destination_ip,
+                            local_port,
+                            (uint16_t)destination_port
+                        );
+
+                        serial_write("[TCP] Local port: ");
+                        serial_write_number(local_port);
+                        serial_write("\n[TCP] State: ");
+
+                        if (state == TCP_STATE_ESTABLISHED) {
+                            serial_write("ESTABLISHED\n");
+                            serial_write("[TCP] Connection established.\n");
+                        }
+                        else if (state == TCP_STATE_SYN_SENT) {
+                            serial_write("SYN_SENT\n");
+                            serial_write("[TCP] Handshake pending; try 'net tcp status'.\n");
+                        }
+                        else {
+                            serial_write("CLOSED/UNKNOWN\n");
+                            serial_write("[TCP] Connection did not establish.\n");
+                            shell_last_status = SHELL_STATUS_FAILURE;
+                        }
+
+                        serial_write("\n");
+                    }
+                }
+            }
+            else {
+                serial_write("\nTCP commands:\n");
+                serial_write("  net tcp <ip> <port> - Connect to a TCP endpoint\n");
+                serial_write("  net tcp status      - List active TCP connections\n\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
             }
         }
 

@@ -1,10 +1,11 @@
 #include "driver_manager.h"
 
 #include "../drivers/rtl8139.h"
+#include "../drivers/e1000.h"
 
 #define NET_DRIVER_MAX_DEVICES PCI_MAX_DEVICES
 
-typedef int (*net_driver_init_fn)(void);
+typedef int (*net_driver_init_fn)(const struct pci_device *);
 
 struct net_driver_definition {
     const char *name;
@@ -13,12 +14,24 @@ struct net_driver_definition {
     net_driver_init_fn initialize;
 };
 
+static int rtl8139_init_adapter(const struct pci_device *pci)
+{
+    (void)pci;
+    return rtl8139_init();
+}
+
 static const struct net_driver_definition drivers[] = {
     {
         "rtl8139",
         0x10EC,
         0x8139,
-        rtl8139_init
+        rtl8139_init_adapter
+    },
+    {
+        "e1000",
+        0x8086,
+        0x100E,
+        e1000_init
     }
 };
 
@@ -76,7 +89,7 @@ int net_driver_manager_init(void)
             if (driver_was_initialized[d])
                 break;
 
-            if (driver->initialize()) {
+            if (driver->initialize(pci)) {
                 device->status =
                     NET_DRIVER_STATUS_INITIALIZED;
 

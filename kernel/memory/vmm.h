@@ -1,3 +1,4 @@
+
 #ifndef HALOROOT_VMM_H
 #define HALOROOT_VMM_H
 
@@ -14,12 +15,16 @@ struct limine_hhdm_request {
     struct limine_hhdm_response *response;
 };
 
+/* Page table flags */
 #define VMM_PAGE_PRESENT  (1ULL << 0)
 #define VMM_PAGE_WRITABLE (1ULL << 1)
 #define VMM_PAGE_USER     (1ULL << 2)
+#define VMM_PAGE_PWT      (1ULL << 3)
+#define VMM_PAGE_PCD      (1ULL << 4)
 #define VMM_PAGE_HUGE     (1ULL << 7)
 #define VMM_PAGE_NX       (1ULL << 63)
 
+/* Mapping flags */
 #define VMM_MAP_WRITABLE VMM_PAGE_WRITABLE
 #define VMM_MAP_USER     VMM_PAGE_USER
 #define VMM_MAP_NX       VMM_PAGE_NX
@@ -40,15 +45,16 @@ struct vmm_address_space {
     uint64_t pml4_physical;
 };
 
+/* Initialization */
 int vmm_init(const struct limine_hhdm_response *response);
 
 uint64_t vmm_get_hhdm_offset(void);
 uint64_t vmm_get_current_pml4(void);
-
 uintptr_t vmm_phys_to_virt(uint64_t physical_address);
 
 int vmm_nx_supported(void);
 
+/* Mapping inspection */
 int vmm_get_mapping(
     uintptr_t virtual_address,
     struct vmm_mapping_info *info
@@ -65,8 +71,11 @@ int vmm_get_hhdm_mapping(
     struct vmm_mapping_info *info
 );
 
+/* HHDM mapping */
 int vmm_map_hhdm_page(uint64_t physical_address);
+int vmm_map_hhdm_page_uncached(uint64_t physical_address);
 
+/* Address-space management */
 int vmm_address_space_create(
     struct vmm_address_space *space
 );
@@ -87,12 +96,14 @@ int vmm_address_space_destroy(
     struct vmm_address_space *space
 );
 
+/* Address-space switching */
 int vmm_switch_address_space(
     const struct vmm_address_space *space
 );
 
 int vmm_switch_to_kernel_address_space(void);
 
+/* Tests */
 int vmm_address_space_test(void);
 
 #endif

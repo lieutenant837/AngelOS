@@ -1,3 +1,4 @@
+
 #ifndef ANGEL_NET_IPV4_H
 #define ANGEL_NET_IPV4_H
 
@@ -8,6 +9,14 @@
 #define IPV4_PROTOCOL_UDP  17
 
 void ipv4_init(uint32_t local_ip, uint32_t gateway_ip);
+
+void ipv4_set_gateway(uint32_t gateway_ip);
+void ipv4_set_local_ip(uint32_t local_ip);
+void ipv4_set_subnet_mask(uint32_t subnet_mask);
+
+uint32_t ipv4_get_local_ip(void);
+uint32_t ipv4_get_gateway_ip(void);
+uint32_t ipv4_get_subnet_mask(void);
 
 int ipv4_send(
     uint32_t destination_ip,
@@ -27,8 +36,5 @@ void ipv4_receive(
     const uint8_t *packet,
     uint16_t length
 );
-
-uint32_t ipv4_get_local_ip(void);
-uint32_t ipv4_get_gateway_ip(void);
 
 #endif
