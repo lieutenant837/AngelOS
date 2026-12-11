@@ -125,22 +125,26 @@ compile_kernel kernel/process/process.c build/process.o
 echo "[35/41] Compiling scheduler..."
 compile_kernel kernel/process/scheduler.c build/scheduler.o
 
-echo "[36/41] Building AOS executable packer..."
+echo "[36/42] Compiling SHA-256..."
+compile_kernel kernel/crypto/sha256.c build/sha256.o
+
+echo "[37/42] Building AOS executable packer..."
 gcc -std=c11 -Wall -Wextra -Werror tools/aos-pack.c kernel/binfmt/aos_format.c -o build/aos-pack
 
-echo "[37/41] Building AOS executable verifier..."
+echo "[38/42] Building AOS executable verifier..."
 gcc -std=c11 -Wall -Wextra -Werror tools/aos-verify.c kernel/binfmt/aos_format.c -o build/aos-verify
 
-echo "[38/41] Assembling interrupt stubs..."
+echo "[39/42] Assembling interrupt stubs..."
 nasm -f elf64 kernel/interrupts/isr.asm -o build/isr.o
 
-echo "[39/41] Linking kernel..."
+echo "[40/42] Linking kernel..."
 ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -o build/haloroot.elf \
     build/entry.o \
     build/main.o \
     build/pmm.o \
     build/vmm.o \
     build/heap.o \
+    build/sha256.o \
     build/process.o \
     build/scheduler.o \
     build/idt.o \
@@ -174,7 +178,7 @@ ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -
     build/aos_loader.o \
     build/isr.o
 
-echo "[40/41] Preparing boot image..."
+echo "[41/42] Preparing boot image..."
 cp build/haloroot.elf iso_root/boot/haloroot.elf
 cp boot/limine.conf iso_root/boot/limine/limine.conf
 cp tools/limine-binary/limine-bios.sys iso_root/boot/limine/
@@ -182,7 +186,7 @@ cp tools/limine-binary/limine-bios-cd.bin iso_root/boot/limine/
 cp tools/limine-binary/limine-uefi-cd.bin iso_root/boot/limine/
 cp tools/limine-binary/BOOTX64.EFI iso_root/EFI/BOOT/
 
-echo "[41/41] Creating bootable ISO..."
+echo "[42/42] Creating bootable ISO..."
 xorriso -as mkisofs -R -r -J \
     -b boot/limine/limine-bios-cd.bin \
     -no-emul-boot -boot-load-size 4 -boot-info-table \
