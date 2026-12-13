@@ -30,6 +30,10 @@
 #include "net/discovery.h"
 #include "net/driver_manager.h"
 #include "net/dhcp.h"
+#include "crypto/sha256.h"
+#include "crypto/hmac.h"
+#include "crypto/rng.h"
+#include "crypto/hkdf.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -571,7 +575,7 @@ static const char *shell_commands[] = {
     "unalias", "reboot", "shutdown",
     "crdir", "list", "sdir", "crf", "src",
     "write", "rm", "pwd", "disk", "diskread", "aosinfo", "aoscheck",
-    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net"
+    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng"
 };
 
 #define SHELL_COMMAND_COUNT \
@@ -650,6 +654,11 @@ static void shell_help(void)
     serial_write("help       - Show available commands\n");
     serial_write("clear      - Clear terminal\n");
     serial_write("info       - System information\n");
+    serial_write("crypto test - Run cryptographic self-tests\\n");
+    serial_write("crypto hmac-test - Run HMAC-SHA256 self-tests\n");
+    serial_write("rng status - Show secure RNG status\n");
+    serial_write("rng test   - Run HMAC-DRBG known-answer tests\n");
+    serial_write("rng bytes N - Generate 1-64 secure random bytes\n");
     serial_write("version    - Show version\n");
     serial_write("uptime     - Show system uptime\n");
     serial_write("date       - Show hardware date\n");
@@ -673,6 +682,7 @@ static void shell_help(void)
     serial_write("diskread <dev> <lba> - Read and hex-dump one sector\n");
 
     serial_write("\nNetwork commands:\n");
+    serial_write("callurl <host> [/path] - Fetch a webpage over HTTP\n");
     serial_write("net          - Network management\n");
     serial_write("net stats    - Display network statistics\n");
     serial_write("net arp      - Resolve the default gateway MAC\n");
@@ -2787,6 +2797,410 @@ static int shell_parse_ipv4(const char *text, uint32_t *address)
 
 
 
+static int shell_http_append(
+    char *buffer,
+    uint32_t capacity,
+    uint32_t *length,
+    const char *part
+)
+{
+    if (!buffer || !length || !part)
+        return 0;
+
+    uint32_t part_length = (uint32_t)shell_string_length(part);
+
+    if (*length + part_length >= capacity)
+        return 0;
+
+    for (uint32_t i = 0; i < part_length; i++)
+        buffer[*length + i] = part[i];
+
+    *length += part_length;
+    buffer[*length] = '\0';
+    return 1;
+}
+
+static void shell_callurl(const char *hostname, const char *path)
+{
+    static uint8_t redirect_depth = 0;
+    uint32_t destination_ip = 0;
+
+    if (!hostname || !path || path[0] != '/') {
+        serial_write("Usage: callurl <hostname-or-ip> [/path]\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    if (!shell_parse_ipv4(hostname, &destination_ip)) {
+        serial_write("[HTTP] Resolving hostname...\n");
+
+        if (!dns_resolve(hostname, &destination_ip)) {
+            serial_write("[HTTP] DNS resolution failed.\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+            return;
+        }
+    }
+
+    serial_write("[HTTP] Connecting to ");
+    serial_write(hostname);
+    serial_write(":80...\n");
+
+    uint16_t local_port = 0;
+
+    if (!tcp_connect_ex(destination_ip, 80, &local_port)) {
+        serial_write("[HTTP] Could not start TCP connection.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    /*
+     * Use the PIT clock instead of a fixed number of tight-loop
+     * iterations. A fast busy loop can expire before QEMU has had
+     * enough wall-clock time to deliver the SYN-ACK.
+     *
+     * PIT is configured at 100 Hz elsewhere in this kernel:
+     * 500 ticks = 5 seconds.
+     */
+    uint64_t connect_start = pit_get_ticks();
+
+    while ((pit_get_ticks() - connect_start) < 500) {
+        net_poll();
+
+        int state = tcp_get_state(destination_ip, local_port, 80);
+        if (state == TCP_STATE_ESTABLISHED ||
+            state == TCP_STATE_CLOSED)
+            break;
+    }
+
+    int connect_state = tcp_get_state(destination_ip, local_port, 80);
+
+    if (connect_state != TCP_STATE_ESTABLISHED) {
+        serial_write("[HTTP] TCP connection failed or timed out. State: ");
+        switch (connect_state) {
+            case TCP_STATE_SYN_SENT:
+                serial_write("SYN_SENT");
+                break;
+            case TCP_STATE_CLOSED:
+                serial_write("CLOSED");
+                break;
+            case TCP_STATE_CLOSE_WAIT:
+                serial_write("CLOSE_WAIT");
+                break;
+            default:
+                serial_write("UNKNOWN");
+                break;
+        }
+        serial_write("\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    char request[512];
+    uint32_t request_length = 0;
+    request[0] = '\0';
+
+    if (!shell_http_append(request, sizeof(request), &request_length, "GET ") ||
+        !shell_http_append(request, sizeof(request), &request_length, path) ||
+        !shell_http_append(request, sizeof(request), &request_length, " HTTP/1.0\r\nHost: ") ||
+        !shell_http_append(request, sizeof(request), &request_length, hostname) ||
+        !shell_http_append(request, sizeof(request), &request_length,
+                           "\r\nUser-Agent: AngelOS/1.0\r\nConnection: close\r\n\r\n")) {
+        serial_write("[HTTP] Request is too long.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    if (!tcp_send(destination_ip, local_port, 80,
+                  (const uint8_t *)request, (uint16_t)request_length)) {
+        serial_write("[HTTP] Failed to transmit request.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    serial_write("[HTTP] Request sent. Waiting for response...\n");
+
+    uint8_t response[TCP_MAX_DATA];
+    uint32_t received_total = 0;
+    uint32_t idle_polls = 0;
+
+    for (uint32_t i = 0; i < 5000000 && received_total < TCP_MAX_DATA; i++) {
+        net_poll();
+
+        uint32_t available = tcp_available(
+            destination_ip, local_port, 80
+        );
+
+        if (available) {
+            uint32_t room = TCP_MAX_DATA - received_total;
+            uint16_t amount = (uint16_t)(available < room ? available : room);
+
+            int got = tcp_read(
+                destination_ip,
+                local_port,
+                80,
+                response + received_total,
+                amount
+            );
+
+            if (got > 0) {
+                received_total += (uint32_t)got;
+                idle_polls = 0;
+                continue;
+            }
+        }
+
+        if (tcp_get_state(destination_ip, local_port, 80) ==
+            TCP_STATE_CLOSE_WAIT)
+            break;
+
+        idle_polls++;
+
+        if (received_total && idle_polls > 100000)
+            break;
+
+        if (!received_total && idle_polls > 1000000)
+            break;
+    }
+
+    if (!received_total) {
+        serial_write("[HTTP] No response data received.\n");
+        shell_last_status = SHELL_STATUS_FAILURE;
+        return;
+    }
+
+    /* HTTP redirect handling */
+    if (received_total >= 12 &&
+        response[0] == 'H' &&
+        response[1] == 'T' &&
+        response[2] == 'T' &&
+        response[3] == 'P' &&
+        response[9] >= '0' && response[9] <= '9' &&
+        response[10] >= '0' && response[10] <= '9' &&
+        response[11] >= '0' && response[11] <= '9') {
+
+        int status =
+            (response[9] - '0') * 100 +
+            (response[10] - '0') * 10 +
+            (response[11] - '0');
+
+        if (status == 301 || status == 302 ||
+            status == 307 || status == 308) {
+
+            char location[512];
+            char redirect_host[256];
+            char redirect_path[512];
+
+            uint32_t location_length = 0;
+            uint32_t pos = 0;
+            int found_location = 0;
+
+            location[0] = '\0';
+
+            /* Skip the HTTP status line. */
+            while (pos < received_total && response[pos] != '\n')
+                pos++;
+
+            if (pos < received_total)
+                pos++;
+
+            /* Search HTTP headers for Location. */
+            while (pos < received_total) {
+                uint32_t line_start = pos;
+
+                while (pos < received_total &&
+                       response[pos] != '\r' &&
+                       response[pos] != '\n')
+                    pos++;
+
+                uint32_t line_end = pos;
+
+                while (pos < received_total &&
+                       (response[pos] == '\r' ||
+                        response[pos] == '\n'))
+                    pos++;
+
+                if (line_end == line_start)
+                    break;
+
+                if (line_end - line_start >= 9) {
+                    const char *key = "location:";
+                    int match = 1;
+
+                    for (uint32_t k = 0; k < 9; k++) {
+                        char c = (char)response[line_start + k];
+
+                        if (c >= 'A' && c <= 'Z')
+                            c += 32;
+
+                        if (c != key[k]) {
+                            match = 0;
+                            break;
+                        }
+                    }
+
+                    if (match) {
+                        uint32_t value = line_start + 9;
+
+                        while (value < line_end &&
+                               (response[value] == ' ' ||
+                                response[value] == '\t'))
+                            value++;
+
+                        while (value < line_end &&
+                               location_length < sizeof(location) - 1) {
+                            location[location_length++] =
+                                (char)response[value++];
+                        }
+
+                        location[location_length] = '\0';
+                        found_location = 1;
+                        break;
+                    }
+                }
+            }
+
+            if (found_location && location_length) {
+                redirect_host[0] = '\0';
+                redirect_path[0] = '\0';
+
+                /* Absolute HTTP URL. */
+                if (location_length >= 7 &&
+                    location[0] == 'h' &&
+                    location[1] == 't' &&
+                    location[2] == 't' &&
+                    location[3] == 'p' &&
+                    location[4] == ':' &&
+                    location[5] == '/' &&
+                    location[6] == '/') {
+
+                    uint32_t i = 7;
+                    uint32_t h = 0;
+
+                    while (i < location_length &&
+                           location[i] != '/' &&
+                           location[i] != '?' &&
+                           location[i] != '#') {
+
+                        if (h >= sizeof(redirect_host) - 1)
+                            break;
+
+                        redirect_host[h++] = location[i++];
+                    }
+
+                    redirect_host[h] = '\0';
+
+                    if (location[i] == '?') {
+                        uint32_t p = 0;
+                        redirect_path[p++] = '/';
+
+                        while (i < location_length &&
+                               location[i] != '#' &&
+                               p < sizeof(redirect_path) - 1)
+                            redirect_path[p++] = location[i++];
+
+                        redirect_path[p] = '\0';
+                    } else if (location[i] == '/') {
+                        uint32_t p = 0;
+
+                        while (i < location_length &&
+                               location[i] != '#' &&
+                               p < sizeof(redirect_path) - 1)
+                            redirect_path[p++] = location[i++];
+
+                        redirect_path[p] = '\0';
+                    } else {
+                        redirect_path[0] = '/';
+                        redirect_path[1] = '\0';
+                    }
+
+                    /* This implementation supports HTTP port 80 only. */
+                    for (uint32_t j = 0; redirect_host[j]; j++) {
+                        if (redirect_host[j] == ':') {
+                            redirect_host[0] = '\0';
+                            break;
+                        }
+                    }
+                }
+                /* HTTPS cannot be followed until TLS exists. */
+                else if (location_length >= 8 &&
+                         location[0] == 'h' &&
+                         location[1] == 't' &&
+                         location[2] == 't' &&
+                         location[3] == 'p' &&
+                         location[4] == 's' &&
+                         location[5] == ':' &&
+                         location[6] == '/' &&
+                         location[7] == '/') {
+
+                    serial_write("[HTTP] HTTPS redirect detected. TLS is not implemented yet.\n");
+                }
+                /* Root-relative redirect. */
+                else if (location[0] == '/') {
+                    uint32_t p = 0;
+
+                    for (uint32_t i = 0;
+                         i < location_length &&
+                         location[i] != '#' &&
+                         p < sizeof(redirect_path) - 1;
+                         i++)
+                        redirect_path[p++] = location[i];
+
+                    redirect_path[p] = '\0';
+
+                    uint32_t h = 0;
+
+                    while (hostname[h] &&
+                           h < sizeof(redirect_host) - 1) {
+                        redirect_host[h] = hostname[h];
+                        h++;
+                    }
+
+                    redirect_host[h] = '\0';
+                }
+
+                if (redirect_host[0] && redirect_path[0]) {
+                    if (redirect_depth >= 5) {
+                        serial_write("[HTTP] Maximum redirect limit reached.\n");
+                    } else {
+                        serial_write("[HTTP] Redirecting to ");
+                        serial_write(redirect_host);
+                        serial_write(redirect_path);
+                        serial_write("\n");
+
+                        redirect_depth++;
+
+                        shell_callurl(redirect_host, redirect_path);
+
+                        redirect_depth--;
+                        return;
+                    }
+                }
+            } else {
+                serial_write("[HTTP] Redirect response has no usable Location header.\n");
+            }
+        }
+    }
+
+    serial_write("\n========== HTTP RESPONSE ==========\n");
+
+    for (uint32_t i = 0; i < received_total; i++) {
+        uint8_t ch = response[i];
+
+        if (ch == '\r' || ch == '\n' || ch == '\t' ||
+            (ch >= 32 && ch <= 126))
+            serial_write_char((char)ch);
+        else
+            serial_write_char('.');
+    }
+
+    serial_write("\n");
+
+    if (received_total == TCP_MAX_DATA)
+        serial_write("[HTTP] Response truncated at receive-buffer limit.\n");
+
+    serial_write("========== END HTTP RESPONSE ======\n\n");
+}
+
 static void shell_dispatch(int argc, char *argv[])
 {
     if (argc == 0)
@@ -2804,6 +3218,147 @@ static void shell_dispatch(int argc, char *argv[])
     }
     else if (shell_equals(argv[0], "info")) {
         shell_info();
+    }
+
+    else if (shell_equals(argv[0], "crypto")) {
+        if (argc != 2) {
+            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+        else if (shell_equals(argv[1], "test")) {
+            int result = sha256_self_test();
+            serial_write("\n========== SHA-256 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[SHA-256] Empty input ........ PASS\n");
+                serial_write("[SHA-256] abc ............... PASS\n");
+                serial_write("Results: 2 passed, 0 failed\n");
+            } else {
+                serial_write("[SHA-256] Self-test .......... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("=======================================\n");
+        }
+        else if (shell_equals(argv[1], "hmac-test")) {
+            int result = hmac_sha256_self_test();
+            serial_write("\n========== HMAC-SHA256 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 4231] Test vectors .... PASS\n");
+                serial_write("Results: 5 passed, 0 failed\n");
+            } else {
+                serial_write("[HMAC-SHA256] Self-test .... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===========================================\n");
+        }
+        else if (shell_equals(argv[1], "hkdf-test")) {
+            int result = hkdf_sha256_self_test();
+            serial_write("\n========== HKDF-SHA256 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 5869] Test vector 1 .... PASS\n");
+                serial_write("Results: 1 passed, 0 failed\n");
+            } else {
+                serial_write("[RFC 5869] Test vector 1 .... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===========================================\n");
+        }
+        else {
+            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+    }
+
+    else if (shell_equals(argv[0], "rng")) {
+        if (argc == 2 && shell_equals(argv[1], "status")) {
+            serial_write("\n========== SECURE RNG STATUS ==========\n");
+
+            if (rng_is_ready()) {
+                serial_write("[RNG] Status: READY\n");
+                serial_write("[RNG] Entropy source: ");
+
+                if (rng_get_entropy_source() == RNG_ENTROPY_RDSEED)
+                    serial_write("RDSEED\n");
+                else if (rng_get_entropy_source() == RNG_ENTROPY_RDRAND)
+                    serial_write("RDRAND\n");
+                else
+                    serial_write("UNKNOWN\n");
+
+                serial_write("[RNG] Generate/reseed counter: ");
+                serial_write_number(rng_get_reseed_counter());
+                serial_write("\n[RNG] Bytes since reseed: ");
+                serial_write_number(rng_get_generated_bytes());
+                serial_write("\n");
+            } else {
+                serial_write("[RNG] Status: UNAVAILABLE\n");
+                serial_write("[RNG] Reason: ");
+                serial_write(rng_get_failure_reason());
+                serial_write("\n[RNG] Secure random requests are disabled.\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+
+            serial_write("=======================================\n");
+        }
+        else if (argc == 2 && shell_equals(argv[1], "test")) {
+            serial_write("\n========== HMAC-DRBG SELF-TEST =========\n");
+
+            if (rng_self_test() == 0) {
+                serial_write("[HMAC-DRBG] First output block ... PASS\n");
+                serial_write("[HMAC-DRBG] Second output block .. PASS\n");
+                serial_write("Results: 2 passed, 0 failed\n");
+            } else {
+                serial_write("[HMAC-DRBG] Known-answer test ..... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+
+            serial_write("========================================\n");
+        }
+        else if (argc == 3 && shell_equals(argv[1], "bytes")) {
+            uint32_t count = 0;
+            uint8_t random_bytes[64];
+
+            if (!shell_parse_u32(argv[2], &count) || count == 0 || count > sizeof(random_bytes)) {
+                serial_write("Usage: rng bytes <1-64>\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else if (!rng_generate(random_bytes, count)) {
+                serial_write("[RNG] Secure random generation failed or RNG is unavailable.\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            else {
+                serial_write("[RNG] Random bytes (hex):\n");
+
+                for (uint32_t i = 0; i < count; i++) {
+                    serial_write_hex_byte(random_bytes[i]);
+                    if ((i & 15U) == 15U || i + 1 == count)
+                        serial_write("\n");
+                    else
+                        serial_write(" ");
+                }
+            }
+
+            for (uint32_t i = 0; i < sizeof(random_bytes); i++)
+                random_bytes[i] = 0;
+        }
+        else {
+            serial_write("Usage: rng status | rng test | rng bytes <1-64>\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+    }
+
+    else if (shell_equals(argv[0], "callurl")) {
+        if (argc < 2 || argc > 3) {
+            serial_write("Usage: callurl <hostname-or-ip> [/path]\n");
+            serial_write("Example: callurl example.com / \n");
+            serial_write("Note: plain HTTP on port 80 only; HTTPS is not implemented yet.\n");
+            shell_last_status = SHELL_STATUS_FAILURE;
+        }
+        else {
+            shell_callurl(argv[1], argc == 3 ? argv[2] : "/");
+        }
     }
 
     /* Network commands */
@@ -3103,7 +3658,78 @@ static void shell_dispatch(int argc, char *argv[])
         }
 
         else if (shell_equals(argv[1], "tcp")) {
-            if (argc >= 3 && shell_equals(argv[2], "status")) {
+            if (argc >= 7 && shell_equals(argv[2], "send")) {
+                uint32_t remote_ip;
+                uint32_t local_port;
+                uint32_t remote_port;
+                uint32_t data_length = (uint32_t)shell_string_length(argv[6]);
+
+                if (!shell_parse_ipv4(argv[3], &remote_ip) ||
+                    !shell_parse_u32(argv[4], &local_port) ||
+                    !shell_parse_u32(argv[5], &remote_port) ||
+                    local_port == 0 || local_port > 65535 ||
+                    remote_port == 0 || remote_port > 65535 ||
+                    data_length == 0 || data_length > TCP_MAX_DATA) {
+                    serial_write("\nUsage: net tcp send <ip> <local-port> <remote-port> \"text\"\n\n");
+                    shell_last_status = SHELL_STATUS_FAILURE;
+                }
+                else if (tcp_send(remote_ip, (uint16_t)local_port,
+                                  (uint16_t)remote_port,
+                                  (const uint8_t *)argv[6],
+                                  (uint16_t)data_length)) {
+                    serial_write("\n[TCP] Sent ");
+                    serial_write_number(data_length);
+                    serial_write(" bytes.\n\n");
+                }
+                else {
+                    serial_write("\n[TCP] Send failed. Check that the connection is established.\n\n");
+                    shell_last_status = SHELL_STATUS_FAILURE;
+                }
+            }
+            else if (argc >= 6 && shell_equals(argv[2], "read")) {
+                uint32_t remote_ip;
+                uint32_t local_port;
+                uint32_t remote_port;
+
+                if (!shell_parse_ipv4(argv[3], &remote_ip) ||
+                    !shell_parse_u32(argv[4], &local_port) ||
+                    !shell_parse_u32(argv[5], &remote_port) ||
+                    local_port == 0 || local_port > 65535 ||
+                    remote_port == 0 || remote_port > 65535) {
+                    serial_write("\nUsage: net tcp read <ip> <local-port> <remote-port>\n\n");
+                    shell_last_status = SHELL_STATUS_FAILURE;
+                }
+                else {
+                    uint8_t data[TCP_MAX_DATA];
+                    int received = tcp_read(remote_ip,
+                                             (uint16_t)local_port,
+                                             (uint16_t)remote_port,
+                                             data, sizeof(data));
+
+                    serial_write("\n========== TCP RECEIVE BUFFER ==========\n");
+                    if (received <= 0) {
+                        serial_write("No buffered data available.\n");
+                    }
+                    else {
+                        serial_write("Received ");
+                        serial_write_number((uint32_t)received);
+                        serial_write(" bytes:\n");
+
+                        for (int i = 0; i < received; i++) {
+                            uint8_t ch = data[i];
+
+                            if (ch == '\r' || ch == '\n' || ch == '\t' ||
+                                (ch >= 32 && ch <= 126))
+                                serial_write_char((char)ch);
+                            else
+                                serial_write_char('.');
+                        }
+                        serial_write("\n");
+                    }
+                    serial_write("=========================================\n\n");
+                }
+            }
+            else if (argc >= 3 && shell_equals(argv[2], "status")) {
                 net_poll();
 
                 uint32_t count = tcp_get_connection_count();
@@ -3248,7 +3874,9 @@ static void shell_dispatch(int argc, char *argv[])
             else {
                 serial_write("\nTCP commands:\n");
                 serial_write("  net tcp <ip> <port> - Connect to a TCP endpoint\n");
-                serial_write("  net tcp status      - List active TCP connections\n\n");
+                serial_write("  net tcp status      - List active TCP connections\n");
+                serial_write("  net tcp send <ip> <local> <remote> \"text\" - Send TCP data\n");
+                serial_write("  net tcp read <ip> <local> <remote> - Read buffered TCP data\n\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
         }
@@ -4607,6 +5235,31 @@ void kernel_main(void)
     }
 
     serial_write("[HEAP] Kernel heap initialized.\n");
+
+    /* =====================================
+       CRYPTOGRAPHIC RANDOM GENERATOR
+       ===================================== */
+
+    serial_write("\n========== SECURE RANDOM GENERATOR =========\n");
+    serial_write("[RNG] Detecting CPU entropy instructions...\n");
+
+    if (rng_init()) {
+        serial_write("[RNG] HMAC-DRBG-SHA256 initialized.\n");
+        serial_write("[RNG] Entropy source: ");
+
+        if (rng_get_entropy_source() == RNG_ENTROPY_RDSEED)
+            serial_write("RDSEED\n");
+        else if (rng_get_entropy_source() == RNG_ENTROPY_RDRAND)
+            serial_write("RDRAND\n");
+        else
+            serial_write("UNKNOWN\n");
+    } else {
+        serial_write("[RNG] Secure RNG unavailable: ");
+        serial_write(rng_get_failure_reason());
+        serial_write("\n[RNG] Secure random requests will fail closed.\n");
+    }
+
+    serial_write("=============================================\n");
 
     /* =====================================
        PROCESS MANAGER

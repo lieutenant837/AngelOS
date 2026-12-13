@@ -1,4 +1,3 @@
-
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
@@ -19,125 +18,135 @@ compile_kernel() {
     gcc $KERNEL_CFLAGS -c "$1" -o "$2"
 }
 
-echo "[1/41] Assembling kernel entry..."
+echo "[1/46] Assembling kernel entry..."
 nasm -f elf64 kernel/entry.asm -o build/entry.o
 
-echo "[2/41] Compiling HaloRoot kernel..."
+echo "[2/46] Compiling HaloRoot kernel..."
 compile_kernel kernel/main.c build/main.o
 
-echo "[3/41] Compiling physical memory manager..."
+echo "[3/46] Compiling physical memory manager..."
 compile_kernel kernel/memory/pmm.c build/pmm.o
 
-echo "[4/41] Compiling virtual memory manager..."
+echo "[4/46] Compiling virtual memory manager..."
 compile_kernel kernel/memory/vmm.c build/vmm.o
 
-echo "[5/41] Compiling kernel heap manager..."
+echo "[5/46] Compiling kernel heap manager..."
 compile_kernel kernel/memory/heap.c build/heap.o
 
-echo "[6/41] Compiling IDT..."
+echo "[6/46] Compiling IDT..."
 compile_kernel kernel/interrupts/idt.c build/idt.o
 
-echo "[7/41] Compiling GDT and TSS..."
+echo "[7/46] Compiling GDT and TSS..."
 compile_kernel kernel/interrupts/gdt.c build/gdt.o
 
-echo "[8/41] Assembling GDT loader..."
+echo "[8/46] Assembling GDT loader..."
 nasm -f elf64 kernel/interrupts/gdt.asm -o build/gdt_asm.o
 
-echo "[9/41] Compiling interrupt handlers..."
+echo "[9/46] Compiling interrupt handlers..."
 compile_kernel kernel/interrupts/interrupts.c build/interrupts.o
 
-echo "[10/41] Compiling Programmable Interrupt Controller..."
+echo "[10/46] Compiling Programmable Interrupt Controller..."
 compile_kernel kernel/interrupts/pic.c build/pic.o
 
-echo "[11/41] Compiling Programmable Interval Timer..."
+echo "[11/46] Compiling Programmable Interval Timer..."
 compile_kernel kernel/drivers/pit.c build/pit.o
 
-echo "[12/41] Compiling keyboard driver..."
+echo "[12/46] Compiling keyboard driver..."
 compile_kernel kernel/drivers/keyboard.c build/keyboard.o
 
-echo "[13/41] Compiling PS/2 mouse driver..."
+echo "[13/46] Compiling PS/2 mouse driver..."
 compile_kernel kernel/drivers/mouse.c build/mouse.o
 
-echo "[14/41] Compiling Real-Time Clock..."
+echo "[14/46] Compiling Real-Time Clock..."
 compile_kernel kernel/drivers/rtc.c build/rtc.o
 
-echo "[15/41] Compiling RAM filesystem..."
+echo "[15/46] Compiling RAM filesystem..."
 compile_kernel kernel/fs/fs.c build/fs.o
 
-echo "[16/41] Compiling ATA disk driver..."
+echo "[16/46] Compiling ATA disk driver..."
 compile_kernel kernel/drivers/ata.c build/ata.o
 
-echo "[17/41] Compiling PCI driver..."
+echo "[17/46] Compiling PCI driver..."
 compile_kernel kernel/drivers/pci.c build/pci.o
 
-echo "[18/41] Compiling RTL8139 network driver..."
+echo "[18/46] Compiling RTL8139 network driver..."
 compile_kernel kernel/drivers/rtl8139.c build/rtl8139.o
 
-echo "[19/41] Compiling Intel E1000 network driver..."
+echo "[19/46] Compiling Intel E1000 network driver..."
 compile_kernel kernel/drivers/e1000.c build/e1000.o
 
-echo "[20/41] Compiling network device manager..."
+echo "[20/46] Compiling network device manager..."
 compile_kernel kernel/net/netdev.c build/netdev.o
 
-echo "[21/41] Compiling Ethernet layer..."
+echo "[21/46] Compiling Ethernet layer..."
 compile_kernel kernel/net/ethernet.c build/ethernet.o
 
-echo "[22/41] Compiling ARP protocol..."
+echo "[22/46] Compiling ARP protocol..."
 compile_kernel kernel/net/arp.c build/arp.o
 
-echo "[23/41] Compiling IPv4 protocol..."
+echo "[23/46] Compiling IPv4 protocol..."
 compile_kernel kernel/net/ipv4.c build/ipv4.o
 
-echo "[24/41] Compiling UDP protocol..."
+echo "[24/46] Compiling UDP protocol..."
 compile_kernel kernel/net/udp.c build/udp.o
 
-echo "[25/41] Compiling DNS resolver..."
+echo "[25/46] Compiling DNS resolver..."
 compile_kernel kernel/net/dns.c build/dns.o
 
-echo "[26/41] Compiling ICMP protocol..."
+echo "[26/46] Compiling ICMP protocol..."
 compile_kernel kernel/net/icmp.c build/icmp.o
+
+echo "[27/46] Compiling TCP protocol..."
 compile_kernel kernel/net/tcp.c build/tcp.o
 
-echo "[27/41] Compiling DHCP client..."
+echo "[28/46] Compiling DHCP client..."
 compile_kernel kernel/net/dhcp.c build/dhcp.o
 
-echo "[28/41] Compiling network manager..."
+echo "[29/46] Compiling network manager..."
 compile_kernel kernel/net/net.c build/net.o
 
-echo "[29/41] Compiling network hardware discovery..."
+echo "[30/46] Compiling network hardware discovery..."
 compile_kernel kernel/net/discovery.c build/discovery.o
 
-echo "[30/41] Compiling network driver manager..."
+echo "[31/46] Compiling network driver manager..."
 compile_kernel kernel/net/driver_manager.c build/driver_manager.o
 
-echo "[31/41] Compiling graphics driver..."
+echo "[32/46] Compiling graphics driver..."
 compile_kernel kernel/drivers/graphics.c build/graphics.o
 
-echo "[32/41] Compiling AEF/HLE executable format..."
+echo "[33/46] Compiling AEF/HLE executable format..."
 compile_kernel kernel/binfmt/aos_format.c build/aos_format.o
 
-echo "[33/41] Compiling AOS executable loader..."
+echo "[34/46] Compiling AOS executable loader..."
 compile_kernel kernel/binfmt/aos_loader.c build/aos_loader.o
 
-echo "[34/41] Compiling process manager..."
+echo "[35/46] Compiling process manager..."
 compile_kernel kernel/process/process.c build/process.o
 
-echo "[35/41] Compiling scheduler..."
+echo "[36/46] Compiling scheduler..."
 compile_kernel kernel/process/scheduler.c build/scheduler.o
 
-echo "[36/42] Compiling SHA-256..."
+echo "[37/46] Compiling SHA-256..."
 compile_kernel kernel/crypto/sha256.c build/sha256.o
 
-echo "[37/42] Building AOS executable packer..."
+echo "[38/46] Compiling HMAC-SHA256..."
+compile_kernel kernel/crypto/hmac.c build/hmac.o
+echo "[39/46] Compiling HKDF-SHA256..."
+compile_kernel kernel/crypto/hkdf.c build/hkdf.o
+
+echo "[40/46] Compiling HMAC-DRBG secure random generator..."
+compile_kernel kernel/crypto/rng.c build/rng.o
+
+echo "[41/46] Building AOS executable packer..."
 gcc -std=c11 -Wall -Wextra -Werror tools/aos-pack.c kernel/binfmt/aos_format.c -o build/aos-pack
 
-echo "[38/42] Building AOS executable verifier..."
+echo "[42/46] Building AOS executable verifier..."
 gcc -std=c11 -Wall -Wextra -Werror tools/aos-verify.c kernel/binfmt/aos_format.c -o build/aos-verify
 
-echo "[39/42] Assembling interrupt stubs..."
+echo "[43/46] Assembling interrupt stubs..."
 nasm -f elf64 kernel/interrupts/isr.asm -o build/isr.o
 
-echo "[40/42] Linking kernel..."
+echo "[44/46] Linking kernel..."
 ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -o build/haloroot.elf \
     build/entry.o \
     build/main.o \
@@ -145,6 +154,9 @@ ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -
     build/vmm.o \
     build/heap.o \
     build/sha256.o \
+    build/hmac.o \
+    build/hkdf.o \
+    build/rng.o \
     build/process.o \
     build/scheduler.o \
     build/idt.o \
@@ -178,7 +190,7 @@ ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -
     build/aos_loader.o \
     build/isr.o
 
-echo "[41/42] Preparing boot image..."
+echo "[45/46] Preparing boot image..."
 cp build/haloroot.elf iso_root/boot/haloroot.elf
 cp boot/limine.conf iso_root/boot/limine/limine.conf
 cp tools/limine-binary/limine-bios.sys iso_root/boot/limine/
@@ -186,7 +198,7 @@ cp tools/limine-binary/limine-bios-cd.bin iso_root/boot/limine/
 cp tools/limine-binary/limine-uefi-cd.bin iso_root/boot/limine/
 cp tools/limine-binary/BOOTX64.EFI iso_root/EFI/BOOT/
 
-echo "[42/42] Creating bootable ISO..."
+echo "[46/46] Creating bootable ISO..."
 xorriso -as mkisofs -R -r -J \
     -b boot/limine/limine-bios-cd.bin \
     -no-emul-boot -boot-load-size 4 -boot-info-table \

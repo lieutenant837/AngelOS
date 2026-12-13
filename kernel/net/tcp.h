@@ -92,4 +92,14 @@ uint32_t tcp_get_tx_count(void);
 uint32_t tcp_get_rx_count(void);
 uint32_t tcp_get_connection_count(void);
 
+uint32_t tcp_available(uint32_t remote_ip,
+                       uint16_t local_port,
+                       uint16_t remote_port);
+
+int tcp_read(uint32_t remote_ip,
+             uint16_t local_port,
+             uint16_t remote_port,
+             uint8_t *buffer,
+             uint16_t max_length);
+
 #endif

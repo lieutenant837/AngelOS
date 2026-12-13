@@ -19,6 +19,11 @@ struct tcp_internal_connection {
 
     uint8_t retry_flags;
     uint8_t retries;
+
+    uint8_t rx_buffer[TCP_MAX_DATA];
+    uint16_t rx_head;
+    uint16_t rx_tail;
+    uint16_t rx_used;
 };
 
 static struct tcp_internal_connection
@@ -28,6 +33,27 @@ static uint32_t tcp_tx_count;
 static uint32_t tcp_rx_count;
 static uint32_t tcp_clock;
 static uint32_t tcp_next_sequence;
+
+static uint16_t tcp_buffer_free(
+    const struct tcp_internal_connection *c
+)
+{
+    return (uint16_t)(TCP_MAX_DATA - c->rx_used);
+}
+
+static void tcp_buffer_write(
+    struct tcp_internal_connection *c,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    for (uint16_t i = 0; i < length; i++) {
+        c->rx_buffer[c->rx_head] = data[i];
+        c->rx_head = (uint16_t)((c->rx_head + 1) % TCP_MAX_DATA);
+    }
+
+    c->rx_used = (uint16_t)(c->rx_used + length);
+}
 
 static void tcp_zero(uint8_t *p, uint16_t length)
 {
@@ -162,7 +188,11 @@ static int tcp_transmit(
     packet[12] = 0x50;
     packet[13] = flags;
 
-    tcp_write16(packet + 14, TCP_DEFAULT_WINDOW);
+    uint16_t receive_window = c->public.active
+        ? tcp_buffer_free(c)
+        : TCP_MAX_DATA;
+
+    tcp_write16(packet + 14, receive_window);
 
     if (length)
         tcp_copy(packet + TCP_HEADER_SIZE, data, length);
@@ -380,8 +410,17 @@ void tcp_receive(
         return;
 
     if (payload_length) {
-        if (sequence != c->public.acknowledgment_number)
+        if (sequence != c->public.acknowledgment_number ||
+            payload_length > tcp_buffer_free(c)) {
+            tcp_transmit(c, TCP_FLAG_ACK, 0, 0);
             return;
+        }
+
+        tcp_buffer_write(
+            c,
+            packet + header_length,
+            payload_length
+        );
 
         c->public.acknowledgment_number += payload_length;
         c->public.rx_bytes += payload_length;
@@ -501,6 +540,58 @@ uint32_t tcp_get_connection_count(void)
         if (tcp_connections[i].public.active)
             count++;
     }
+
+    return count;
+}
+
+uint32_t tcp_available(
+    uint32_t remote_ip,
+    uint16_t local_port,
+    uint16_t remote_port
+)
+{
+    struct tcp_internal_connection *c = tcp_find(
+        remote_ip,
+        local_port,
+        remote_port
+    );
+
+    return c ? c->rx_used : 0;
+}
+
+int tcp_read(
+    uint32_t remote_ip,
+    uint16_t local_port,
+    uint16_t remote_port,
+    uint8_t *buffer,
+    uint16_t max_length
+)
+{
+    if (!buffer || !max_length)
+        return 0;
+
+    struct tcp_internal_connection *c = tcp_find(
+        remote_ip,
+        local_port,
+        remote_port
+    );
+
+    if (!c || !c->rx_used)
+        return 0;
+
+    uint16_t count = c->rx_used;
+    if (count > max_length)
+        count = max_length;
+
+    for (uint16_t i = 0; i < count; i++) {
+        buffer[i] = c->rx_buffer[c->rx_tail];
+        c->rx_tail = (uint16_t)((c->rx_tail + 1) % TCP_MAX_DATA);
+    }
+
+    c->rx_used = (uint16_t)(c->rx_used - count);
+
+    /* Advertise the newly available receive-buffer space. */
+    tcp_transmit(c, TCP_FLAG_ACK, 0, 0);
 
     return count;
 }

@@ -32,4 +32,6 @@ void sha256_compute(
     uint8_t digest[SHA256_DIGEST_SIZE]
 );
 
+int sha256_self_test(void);
+
 #endif

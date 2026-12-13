@@ -12,561 +12,148 @@ mkdir -p iso_root/boot/limine
 mkdir -p iso_root/EFI/BOOT
 mkdir -p kernel/process
 
-echo "[1/30] Assembling kernel entry..."
+KERNEL_CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -fno-asynchronous-unwind-tables -fno-unwind-tables -m64 -mno-red-zone -mcmodel=kernel -mno-mmx -mno-sse -mno-sse2"
 
-nasm -f elf64 kernel/entry.asm \
-    -o build/entry.o
+compile_kernel() {
+    gcc $KERNEL_CFLAGS -c "$1" -o "$2"
+}
 
-echo "[2/30] Compiling HaloRoot kernel..."
+echo "[1/45] Assembling kernel entry..."
+nasm -f elf64 kernel/entry.asm -o build/entry.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/main.c \
-    -o build/main.o
+echo "[2/45] Compiling HaloRoot kernel..."
+compile_kernel kernel/main.c build/main.o
 
-echo "[3/30] Compiling physical memory manager..."
+echo "[3/45] Compiling physical memory manager..."
+compile_kernel kernel/memory/pmm.c build/pmm.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/memory/pmm.c \
-    -o build/pmm.o
+echo "[4/45] Compiling virtual memory manager..."
+compile_kernel kernel/memory/vmm.c build/vmm.o
 
-echo "[4/30] Compiling virtual memory manager..."
+echo "[5/45] Compiling kernel heap manager..."
+compile_kernel kernel/memory/heap.c build/heap.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/memory/vmm.c \
-    -o build/vmm.o
+echo "[6/45] Compiling IDT..."
+compile_kernel kernel/interrupts/idt.c build/idt.o
 
-echo "[5/30] Compiling kernel heap manager..."
+echo "[7/45] Compiling GDT and TSS..."
+compile_kernel kernel/interrupts/gdt.c build/gdt.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/memory/heap.c \
-    -o build/heap.o
+echo "[8/45] Assembling GDT loader..."
+nasm -f elf64 kernel/interrupts/gdt.asm -o build/gdt_asm.o
 
-echo "[6/30] Compiling IDT..."
+echo "[9/45] Compiling interrupt handlers..."
+compile_kernel kernel/interrupts/interrupts.c build/interrupts.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/interrupts/idt.c \
-    -o build/idt.o
+echo "[10/45] Compiling Programmable Interrupt Controller..."
+compile_kernel kernel/interrupts/pic.c build/pic.o
 
-echo "[7/30] Compiling GDT and TSS..."
+echo "[11/45] Compiling Programmable Interval Timer..."
+compile_kernel kernel/drivers/pit.c build/pit.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/interrupts/gdt.c \
-    -o build/gdt.o
+echo "[12/45] Compiling keyboard driver..."
+compile_kernel kernel/drivers/keyboard.c build/keyboard.o
 
-echo "[8/30] Assembling GDT loader..."
+echo "[13/45] Compiling PS/2 mouse driver..."
+compile_kernel kernel/drivers/mouse.c build/mouse.o
 
-nasm -f elf64 kernel/interrupts/gdt.asm \
-    -o build/gdt_asm.o
+echo "[14/45] Compiling Real-Time Clock..."
+compile_kernel kernel/drivers/rtc.c build/rtc.o
 
-echo "[9/30] Compiling interrupt handlers..."
+echo "[15/45] Compiling RAM filesystem..."
+compile_kernel kernel/fs/fs.c build/fs.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/interrupts/interrupts.c \
-    -o build/interrupts.o
+echo "[16/45] Compiling ATA disk driver..."
+compile_kernel kernel/drivers/ata.c build/ata.o
 
-echo "[10/30] Compiling Programmable Interrupt Controller..."
+echo "[17/45] Compiling PCI driver..."
+compile_kernel kernel/drivers/pci.c build/pci.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/interrupts/pic.c \
-    -o build/pic.o
+echo "[18/45] Compiling RTL8139 network driver..."
+compile_kernel kernel/drivers/rtl8139.c build/rtl8139.o
 
-echo "[11/30] Compiling Programmable Interval Timer..."
+echo "[19/45] Compiling Intel E1000 network driver..."
+compile_kernel kernel/drivers/e1000.c build/e1000.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/pit.c \
-    -o build/pit.o
+echo "[20/45] Compiling network device manager..."
+compile_kernel kernel/net/netdev.c build/netdev.o
 
-echo "[12/30] Compiling keyboard driver..."
+echo "[21/45] Compiling Ethernet layer..."
+compile_kernel kernel/net/ethernet.c build/ethernet.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/keyboard.c \
-    -o build/keyboard.o
+echo "[22/45] Compiling ARP protocol..."
+compile_kernel kernel/net/arp.c build/arp.o
 
-echo "[13/30] Compiling PS/2 mouse driver..."
+echo "[23/45] Compiling IPv4 protocol..."
+compile_kernel kernel/net/ipv4.c build/ipv4.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/mouse.c \
-    -o build/mouse.o
+echo "[24/45] Compiling UDP protocol..."
+compile_kernel kernel/net/udp.c build/udp.o
 
-echo "[14/30] Compiling Real-Time Clock..."
+echo "[25/45] Compiling DNS resolver..."
+compile_kernel kernel/net/dns.c build/dns.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/rtc.c \
-    -o build/rtc.o
+echo "[26/45] Compiling ICMP protocol..."
+compile_kernel kernel/net/icmp.c build/icmp.o
 
-echo "[15/30] Compiling RAM filesystem..."
+echo "[27/45] Compiling TCP protocol..."
+compile_kernel kernel/net/tcp.c build/tcp.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/fs/fs.c \
-    -o build/fs.o
+echo "[28/45] Compiling DHCP client..."
+compile_kernel kernel/net/dhcp.c build/dhcp.o
 
-echo "[16/30] Compiling ATA disk driver..."
+echo "[29/45] Compiling network manager..."
+compile_kernel kernel/net/net.c build/net.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/ata.c \
-    -o build/ata.o
+echo "[30/45] Compiling network hardware discovery..."
+compile_kernel kernel/net/discovery.c build/discovery.o
 
-echo "[17/30] Compiling PCI driver..."
+echo "[31/45] Compiling network driver manager..."
+compile_kernel kernel/net/driver_manager.c build/driver_manager.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/pci.c \
-    -o build/pci.o
+echo "[32/45] Compiling graphics driver..."
+compile_kernel kernel/drivers/graphics.c build/graphics.o
 
-echo "[18/30] Compiling RTL8139 network driver..."
+echo "[33/45] Compiling AEF/HLE executable format..."
+compile_kernel kernel/binfmt/aos_format.c build/aos_format.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/rtl8139.c \
-    -o build/rtl8139.o
+echo "[34/45] Compiling AOS executable loader..."
+compile_kernel kernel/binfmt/aos_loader.c build/aos_loader.o
 
-echo "[19/30] Compiling graphics driver..."
+echo "[35/45] Compiling process manager..."
+compile_kernel kernel/process/process.c build/process.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/drivers/graphics.c \
-    -o build/graphics.o
+echo "[36/45] Compiling scheduler..."
+compile_kernel kernel/process/scheduler.c build/scheduler.o
 
-echo "[20/30] Compiling AEF/HLE executable format..."
+echo "[37/45] Compiling SHA-256..."
+compile_kernel kernel/crypto/sha256.c build/sha256.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/binfmt/aos_format.c \
-    -o build/aos_format.o
+echo "[38/45] Compiling HMAC-SHA256..."
+compile_kernel kernel/crypto/hmac.c build/hmac.o
 
-echo "[21/30] Compiling AOS executable loader..."
+echo "[39/45] Compiling HMAC-DRBG secure random generator..."
+compile_kernel kernel/crypto/rng.c build/rng.o
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/binfmt/aos_loader.c \
-    -o build/aos_loader.o
+echo "[40/45] Building AOS executable packer..."
+gcc -std=c11 -Wall -Wextra -Werror tools/aos-pack.c kernel/binfmt/aos_format.c -o build/aos-pack
 
-echo "[22/30] Compiling process manager..."
+echo "[41/45] Building AOS executable verifier..."
+gcc -std=c11 -Wall -Wextra -Werror tools/aos-verify.c kernel/binfmt/aos_format.c -o build/aos-verify
 
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/process/process.c \
-    -o build/process.o
+echo "[42/45] Assembling interrupt stubs..."
+nasm -f elf64 kernel/interrupts/isr.asm -o build/isr.o
 
-echo "[23/30] Compiling scheduler..."
-
-gcc \
-    -std=c11 \
-    -O2 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-builtin \
-    -fno-stack-protector \
-    -fno-pic \
-    -fno-pie \
-    -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables \
-    -m64 \
-    -mno-red-zone \
-    -mcmodel=kernel \
-    -mno-mmx \
-    -mno-sse \
-    -mno-sse2 \
-    -c kernel/process/scheduler.c \
-    -o build/scheduler.o
-
-echo "[24/30] Building AOS executable packer..."
-
-gcc \
-    -std=c11 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    tools/aos-pack.c \
-    kernel/binfmt/aos_format.c \
-    -o build/aos-pack
-
-echo "[25/30] Building AOS executable verifier..."
-
-gcc \
-    -std=c11 \
-    -Wall \
-    -Wextra \
-    -Werror \
-    tools/aos-verify.c \
-    kernel/binfmt/aos_format.c \
-    -o build/aos-verify
-
-echo "[26/30] Assembling interrupt stubs..."
-
-nasm -f elf64 kernel/interrupts/isr.asm \
-    -o build/isr.o
-
-echo "[27/30] Linking kernel..."
-
-ld \
-    -m elf_x86_64 \
-    -nostdlib \
-    -static \
-    -z max-page-size=0x1000 \
-    -T kernel/linker.ld \
-    -o build/haloroot.elf \
+echo "[43/45] Linking kernel..."
+ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -o build/haloroot.elf \
     build/entry.o \
     build/main.o \
     build/pmm.o \
     build/vmm.o \
     build/heap.o \
+    build/sha256.o \
+    build/hmac.o \
+    build/rng.o \
     build/process.o \
     build/scheduler.o \
     build/idt.o \
@@ -582,44 +169,40 @@ ld \
     build/ata.o \
     build/pci.o \
     build/rtl8139.o \
+    build/e1000.o \
+    build/netdev.o \
+    build/ethernet.o \
+    build/arp.o \
+    build/ipv4.o \
+    build/udp.o \
+    build/icmp.o \
+    build/tcp.o \
+    build/dns.o \
+    build/dhcp.o \
+    build/net.o \
+    build/discovery.o \
+    build/driver_manager.o \
     build/graphics.o \
     build/aos_format.o \
     build/aos_loader.o \
     build/isr.o
 
-echo "[28/30] Preparing boot image..."
-
+echo "[44/45] Preparing boot image..."
 cp build/haloroot.elf iso_root/boot/haloroot.elf
-
 cp boot/limine.conf iso_root/boot/limine/limine.conf
+cp tools/limine-binary/limine-bios.sys iso_root/boot/limine/
+cp tools/limine-binary/limine-bios-cd.bin iso_root/boot/limine/
+cp tools/limine-binary/limine-uefi-cd.bin iso_root/boot/limine/
+cp tools/limine-binary/BOOTX64.EFI iso_root/EFI/BOOT/
 
-cp tools/limine-binary/limine-bios.sys \
-    iso_root/boot/limine/
-
-cp tools/limine-binary/limine-bios-cd.bin \
-    iso_root/boot/limine/
-
-cp tools/limine-binary/limine-uefi-cd.bin \
-    iso_root/boot/limine/
-
-cp tools/limine-binary/BOOTX64.EFI \
-    iso_root/EFI/BOOT/
-
-echo "[29/30] Creating bootable ISO..."
-
+echo "[45/45] Creating bootable ISO..."
 xorriso -as mkisofs -R -r -J \
     -b boot/limine/limine-bios-cd.bin \
-    -no-emul-boot \
-    -boot-load-size 4 \
-    -boot-info-table \
+    -no-emul-boot -boot-load-size 4 -boot-info-table \
     -eltorito-alt-boot \
     -e boot/limine/limine-uefi-cd.bin \
-    -no-emul-boot \
-    iso_root -o build/AngelOS.iso
-
-echo "[30/30] BIOS installation skipped (temporary)."
-
-# tools/limine-binary/limine bios-install build/AngelOS.iso
+    -no-emul-boot iso_root \
+    -o build/AngelOS.iso
 
 echo "================================"
 echo "       BUILD SUCCESSFUL"

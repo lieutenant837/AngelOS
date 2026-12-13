@@ -3,6 +3,7 @@
 #include "dns.h"
 #include "udp.h"
 #include "net.h"
+#include "../drivers/pit.h"
 
 #define DNS_DEFAULT_SERVER_IP 0x0A000203U
 static uint32_t dns_server_ip = DNS_DEFAULT_SERVER_IP;
@@ -12,6 +13,7 @@ static uint32_t dns_server_ip = DNS_DEFAULT_SERVER_IP;
 #define DNS_MAX_PACKET      512
 #define DNS_MAX_HOSTNAME    253
 #define DNS_CACHE_SIZE      16
+#define DNS_TICKS_PER_SECOND 100ULL
 
 #define DNS_TIMEOUT_POLLS   5000000U
 #define DNS_RETRY_POLLS     4096U
@@ -19,6 +21,8 @@ static uint32_t dns_server_ip = DNS_DEFAULT_SERVER_IP;
 typedef struct {
     char hostname[DNS_MAX_HOSTNAME + 1];
     uint32_t ip;
+    uint32_t ttl_seconds;
+    uint64_t stored_at_tick;
     uint8_t valid;
 } dns_cache_entry_t;
 
@@ -32,6 +36,7 @@ static volatile uint8_t dns_success;
 
 static uint16_t dns_active_id;
 static uint32_t dns_result;
+static uint32_t dns_result_ttl;
 
 static char dns_active_hostname[DNS_MAX_HOSTNAME + 1];
 
@@ -135,12 +140,24 @@ static int dns_cache_lookup(
     uint32_t *ip_out
 )
 {
+    uint64_t now = pit_get_ticks();
+
     for (uint32_t i = 0; i < DNS_CACHE_SIZE; i++) {
-        if (dns_cache[i].valid &&
-            dns_string_equal(
+        if (!dns_cache[i].valid)
+            continue;
+
+        uint64_t lifetime =
+            (uint64_t)dns_cache[i].ttl_seconds *
+            DNS_TICKS_PER_SECOND;
+
+        if ((now - dns_cache[i].stored_at_tick) >= lifetime) {
+            dns_cache[i].valid = 0;
+            continue;
+        }
+
+        if (dns_string_equal(
                 dns_cache[i].hostname,
-                hostname
-            )) {
+                hostname)) {
             *ip_out = dns_cache[i].ip;
             return 1;
         }
@@ -151,10 +168,15 @@ static int dns_cache_lookup(
 
 static void dns_cache_store(
     const char *hostname,
-    uint32_t ip
+    uint32_t ip,
+    uint32_t ttl_seconds
 )
 {
     static uint32_t next_entry;
+
+    /* A zero-TTL answer must not be cached. */
+    if (ttl_seconds == 0)
+        return;
 
     uint32_t index = next_entry++ % DNS_CACHE_SIZE;
 
@@ -168,6 +190,8 @@ static void dns_cache_store(
 
     dns_cache[index].hostname[i] = 0;
     dns_cache[index].ip = ip;
+    dns_cache[index].ttl_seconds = ttl_seconds;
+    dns_cache[index].stored_at_tick = pit_get_ticks();
     dns_cache[index].valid = 1;
 }
 
@@ -349,8 +373,6 @@ static void dns_receive_handler(
         uint32_t ttl = dns_read32(payload + offset + 4);
         uint16_t data_length = dns_read16(payload + offset + 8);
 
-        (void)ttl;
-
         offset += 10;
 
         if ((uint32_t)offset + data_length > length)
@@ -360,6 +382,7 @@ static void dns_receive_handler(
             class_code == 1 &&
             data_length == 4) {
             dns_result = dns_read32(payload + offset);
+            dns_result_ttl = ttl;
             dns_success = 1;
             dns_finished = 1;
             return;
@@ -400,6 +423,7 @@ void dns_init(void)
     dns_finished = 0;
     dns_success = 0;
     dns_result = 0;
+    dns_result_ttl = 0;
     if (!udp_register_receive_handler(
         DNS_CLIENT_PORT,
         dns_receive_handler)) {
@@ -449,6 +473,7 @@ int dns_resolve(
     dns_finished = 0;
     dns_success = 0;
     dns_result = 0;
+    dns_result_ttl = 0;
 
     uint8_t query_sent = 0;
 
@@ -493,7 +518,8 @@ int dns_resolve(
 
     dns_cache_store(
         dns_active_hostname,
-        dns_result
+        dns_result,
+        dns_result_ttl
     );
 
     return 1;
