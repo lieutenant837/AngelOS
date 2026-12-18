@@ -31,9 +31,16 @@
 #include "net/driver_manager.h"
 #include "net/dhcp.h"
 #include "crypto/sha256.h"
+#include "crypto/sha512.h"
+#include "crypto/x25519.h"
+#include "crypto/ed25519.h"
+#include "crypto/cert.h"
 #include "crypto/hmac.h"
 #include "crypto/rng.h"
 #include "crypto/hkdf.h"
+#include "crypto/chacha20.h"
+#include "crypto/poly1305.h"
+#include "crypto/aead.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -575,7 +582,7 @@ static const char *shell_commands[] = {
     "unalias", "reboot", "shutdown",
     "crdir", "list", "sdir", "crf", "src",
     "write", "rm", "pwd", "disk", "diskread", "aosinfo", "aoscheck",
-    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng"
+    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng", "crypto"
 };
 
 #define SHELL_COMMAND_COUNT \
@@ -655,7 +662,12 @@ static void shell_help(void)
     serial_write("clear      - Clear terminal\n");
     serial_write("info       - System information\n");
     serial_write("crypto test - Run cryptographic self-tests\\n");
+    serial_write("crypto sha512-test - Run SHA-512 known-answer tests\\n");
+    serial_write("crypto x25519-test - Run RFC 7748 key exchange tests\\n");
+    serial_write("crypto cert-test - Run AngelOS certificate tests\\n");
     serial_write("crypto hmac-test - Run HMAC-SHA256 self-tests\n");
+    serial_write("crypto poly1305-test - Run Poly1305 RFC self-tests\n");
+    serial_write("crypto aead-test - Run ChaCha20-Poly1305 AEAD tests\n");
     serial_write("rng status - Show secure RNG status\n");
     serial_write("rng test   - Run HMAC-DRBG known-answer tests\n");
     serial_write("rng bytes N - Generate 1-64 secure random bytes\n");
@@ -3222,22 +3234,86 @@ static void shell_dispatch(int argc, char *argv[])
 
     else if (shell_equals(argv[0], "crypto")) {
         if (argc != 2) {
-            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            serial_write("Usage: crypto test | crypto sha512-test | crypto x25519-test | crypto ed25519-test | crypto cert-test | crypto hmac-test | crypto hkdf-test | crypto chacha-test | crypto poly1305-test | crypto aead-test\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
         else if (shell_equals(argv[1], "test")) {
             int result = sha256_self_test();
             serial_write("\n========== SHA-256 SELF-TEST ==========\n");
             if (result == 0) {
-                serial_write("[SHA-256] Empty input ........ PASS\n");
-                serial_write("[SHA-256] abc ............... PASS\n");
+                serial_write("[SHA-256] Tests ............ PASS\n");
                 serial_write("Results: 2 passed, 0 failed\n");
             } else {
-                serial_write("[SHA-256] Self-test .......... FAIL\n");
-                serial_write("Results: FAILED\n");
+                serial_write("[SHA-256] Tests ............ FAIL\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("=======================================\n");
+        }
+        else if (shell_equals(argv[1], "sha512-test")) {
+            int result = sha512_self_test();
+            serial_write("\\n========== SHA-512 SELF-TEST ==========\\n");
+            if (result == 0) {
+                serial_write("[SHA-512] Empty input ........ PASS\\n");
+                serial_write("[SHA-512] abc vector ......... PASS\\n");
+                serial_write("[SHA-512] Streaming update ... PASS\\n");
+                serial_write("Results: 3 passed, 0 failed\\n");
+            } else {
+                serial_write("[SHA-512] Self-test .......... FAIL\\n");
+                serial_write("Results: FAILED\\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("=======================================\\n");
+        }
+        else if (shell_equals(argv[1], "x25519-test")) {
+            int result = x25519_self_test();
+            serial_write("\n========== X25519 SELF-TEST (RFC 7748) ==========\n");
+            if (result == 0) {
+                serial_write("[X25519] Alice public key ...... PASS\n");
+                serial_write("[X25519] Bob public key ........ PASS\n");
+                serial_write("[X25519] Shared secret .......... PASS\n");
+                serial_write("[X25519] Low-order rejection .... PASS\n");
+                serial_write("Results: 4 passed, 0 failed\n");
+            } else {
+                serial_write("[X25519] RFC 7748 tests ......... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
+        else if (shell_equals(argv[1], "ed25519-test")) {
+            int result = ed25519_self_test();
+            serial_write("\n========== ED25519 SELF-TEST (RFC 8032) ==========\n");
+            if (result == 0) {
+                serial_write("[Ed25519] Public-key vectors .... PASS\n");
+                serial_write("[Ed25519] Signature vectors ...... PASS\n");
+                serial_write("[Ed25519] Valid signature verify . PASS\n");
+                serial_write("[Ed25519] Tamper rejection ....... PASS\n");
+                serial_write("[Ed25519] Invalid key/scalar ..... PASS\n");
+                serial_write("Results: 5 passed, 0 failed\n");
+            } else {
+                serial_write("[Ed25519] RFC 8032 tests ......... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
+        else if (shell_equals(argv[1], "cert-test")) {
+            int result = aos_cert_self_test();
+            serial_write("\\n========== ANGELOS CERTIFICATE SELF-TEST ==========\\n");
+            if (result == 0) {
+                serial_write("[AOS-CERT] Certificate issuance .... PASS\\n");
+                serial_write("[AOS-CERT] Trusted issuer check ..... PASS\\n");
+                serial_write("[AOS-CERT] Signature verification .. PASS\\n");
+                serial_write("[AOS-CERT] Validity period .......... PASS\\n");
+                serial_write("[AOS-CERT] Identity match .......... PASS\\n");
+                serial_write("[AOS-CERT] Tamper rejection ......... PASS\\n");
+                serial_write("Results: 6 passed, 0 failed\\n");
+            } else {
+                serial_write("[AOS-CERT] Self-test ............... FAIL\\n");
+                serial_write("Results: FAILED\\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("==================================================\\n");
         }
         else if (shell_equals(argv[1], "hmac-test")) {
             int result = hmac_sha256_self_test();
@@ -3246,8 +3322,7 @@ static void shell_dispatch(int argc, char *argv[])
                 serial_write("[RFC 4231] Test vectors .... PASS\n");
                 serial_write("Results: 5 passed, 0 failed\n");
             } else {
-                serial_write("[HMAC-SHA256] Self-test .... FAIL\n");
-                serial_write("Results: FAILED\n");
+                serial_write("[HMAC-SHA256] Tests ........ FAIL\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("===========================================\n");
@@ -3260,13 +3335,54 @@ static void shell_dispatch(int argc, char *argv[])
                 serial_write("Results: 1 passed, 0 failed\n");
             } else {
                 serial_write("[RFC 5869] Test vector 1 .... FAIL\n");
-                serial_write("Results: FAILED\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("===========================================\n");
         }
+        else if (shell_equals(argv[1], "chacha-test")) {
+            int result = chacha20_self_test();
+            serial_write("\n========== CHACHA20 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 8439] Block function ... PASS\n");
+                serial_write("[ChaCha20] Round trip ........ PASS\n");
+                serial_write("Results: 2 passed, 0 failed\n");
+            } else {
+                serial_write("[ChaCha20] Self-test ........ FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("========================================\n");
+        }
+        else if (shell_equals(argv[1], "poly1305-test")) {
+            int result = poly1305_self_test();
+            serial_write("\n========== POLY1305 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 8439] Test vectors ... PASS\n");
+                serial_write("[Poly1305] Empty message ... PASS\n");
+                serial_write("[Poly1305] Verify negative . PASS\n");
+                serial_write("Results: 3 passed, 0 failed\n");
+            } else {
+                serial_write("[Poly1305] Self-test ..... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("=======================================\n");
+        }
+        else if (shell_equals(argv[1], "aead-test")) {
+            int result = chacha20_poly1305_self_test();
+            serial_write("\n========== CHACHA20-POLY1305 AEAD TEST =========\n");
+            if (result == 0) {
+                serial_write("[ChaCha20-Poly1305] Self-tests ... PASS\n");
+                serial_write("Results: PASS\n");
+            } else {
+                serial_write("[ChaCha20-Poly1305] Self-tests ... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
         else {
-            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            serial_write("Unknown crypto test command.\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
     }
@@ -5099,15 +5215,25 @@ void kernel_main(void)
        ===================================== */
 
     if (!pmm_init(
-        memmap_request.response,
-        kernel_physical_start,
-        kernel_physical_end
-    )) {
+    memmap_request.response,
+    kernel_physical_start,
+    kernel_physical_end,
+    hhdm_request.response->offset
+)) {
         serial_write("[ERROR] PMM initialization failed.\n");
         kernel_halt();
     }
 
     serial_write("[PMM] Physical memory manager initialized.\n");
+    serial_write("[PMM] Managed regions: ");
+    serial_write_hex(pmm_get_region_count());
+    serial_write("\n");
+    serial_write("[PMM] Highest managed address: ");
+    serial_write_hex(pmm_get_highest_address());
+    serial_write("\n");
+    serial_write("[PMM] Metadata bytes: ");
+    serial_write_hex(pmm_get_metadata_bytes());
+    serial_write("\n");
 
     serial_write("\n========== MEMORY STATISTICS ==========\n");
 
@@ -5154,22 +5280,22 @@ void kernel_main(void)
     uint64_t kernel_page =
         kernel_physical_start & ~(PMM_PAGE_SIZE - 1);
 
-    if (!pmm_is_reserved_page(kernel_page)) {
-        serial_write("[ERROR] Kernel page is not marked reserved!\n");
-        kernel_halt();
-    }
-
-    serial_write("[PMM] Kernel page reservation verified.\n");
-
     if (pmm_is_managed_page(kernel_page)) {
-        if (pmm_free_page(kernel_page)) {
-            serial_write("[ERROR] Reserved kernel page was freed!\n");
+        if (!pmm_is_reserved_page(kernel_page)) {
+            serial_write("[ERROR] Managed kernel page is not reserved!\\n");
             kernel_halt();
         }
 
-        serial_write("[PMM] Kernel page cannot be released.\n");
+        serial_write("[PMM] Kernel page reservation verified.\\n");
+
+        if (pmm_free_page(kernel_page)) {
+            serial_write("[ERROR] Reserved kernel page was freed!\\n");
+            kernel_halt();
+        }
+
+        serial_write("[PMM] Kernel page cannot be released.\\n");
     } else {
-        serial_write("[PMM] Kernel page is outside managed memory.\n");
+        serial_write("[PMM] Kernel page is outside managed memory.\\n");
     }
 
     /* =====================================

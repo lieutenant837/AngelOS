@@ -129,10 +129,30 @@ compile_kernel kernel/process/scheduler.c build/scheduler.o
 echo "[37/46] Compiling SHA-256..."
 compile_kernel kernel/crypto/sha256.c build/sha256.o
 
+echo "[37a/47] Compiling SHA-512..."
+compile_kernel kernel/crypto/sha512.c build/sha512.o
+
+echo "[37b/47] Compiling X25519..."
+compile_kernel kernel/crypto/x25519.c build/x25519.o
+
+echo "[37c/47] Compiling Ed25519..."
+compile_kernel kernel/crypto/ed25519.c build/ed25519.o
+
+echo "[37d/47] Compiling AngelOS certificates..."
+compile_kernel kernel/crypto/cert.c build/cert.o
+
 echo "[38/46] Compiling HMAC-SHA256..."
 compile_kernel kernel/crypto/hmac.c build/hmac.o
 echo "[39/46] Compiling HKDF-SHA256..."
 compile_kernel kernel/crypto/hkdf.c build/hkdf.o
+
+ echo "[40/47] Compiling ChaCha20..."
+compile_kernel kernel/crypto/chacha20.c build/chacha20.o
+
+echo "[40/47] Compiling Poly1305..."
+compile_kernel kernel/crypto/poly1305.c build/poly1305.o
+echo "[41/47] Compiling ChaCha20-Poly1305 AEAD..."
+compile_kernel kernel/crypto/aead.c build/aead.o
 
 echo "[40/46] Compiling HMAC-DRBG secure random generator..."
 compile_kernel kernel/crypto/rng.c build/rng.o
@@ -154,8 +174,15 @@ ld -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld -
     build/vmm.o \
     build/heap.o \
     build/sha256.o \
+    build/sha512.o \
+    build/x25519.o \
+    build/ed25519.o \
+    build/cert.o \
     build/hmac.o \
     build/hkdf.o \
+    build/chacha20.o \
+    build/poly1305.o \
+    build/aead.o \
     build/rng.o \
     build/process.o \
     build/scheduler.o \

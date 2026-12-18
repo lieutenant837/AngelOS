@@ -6,30 +6,17 @@
 
 #define PMM_PAGE_SIZE 4096ULL
 
-/*
- * Physical page ownership.
- *
- * NONE     = not currently allocated
- * GENERAL  = allocated through the legacy PMM interface
- * KERNEL   = kernel-owned allocation
- * HEAP     = kernel heap allocation
- * PAGE_TABLE = page-table allocation
- * USER     = process-owned user memory
- * DRIVER   = hardware-driver allocation
- * SHARED   = shared memory allocation
- * RESERVED = permanently reserved page
- */
 typedef enum {
-    PMM_PAGE_OWNER_NONE = 0,
-    PMM_PAGE_OWNER_GENERAL,
-    PMM_PAGE_OWNER_KERNEL,
-    PMM_PAGE_OWNER_HEAP,
-    PMM_PAGE_OWNER_PAGE_TABLE,
-    PMM_PAGE_OWNER_USER,
-    PMM_PAGE_OWNER_DRIVER,
-    PMM_PAGE_OWNER_SHARED,
-    PMM_PAGE_OWNER_RESERVED,
-    PMM_PAGE_OWNER_INVALID = 255
+    PMM_PAGE_OWNER_NONE       = 0,
+    PMM_PAGE_OWNER_GENERAL    = 1,
+    PMM_PAGE_OWNER_KERNEL     = 2,
+    PMM_PAGE_OWNER_HEAP       = 3,
+    PMM_PAGE_OWNER_PAGE_TABLE = 4,
+    PMM_PAGE_OWNER_USER       = 5,
+    PMM_PAGE_OWNER_DRIVER     = 6,
+    PMM_PAGE_OWNER_SHARED     = 7,
+    PMM_PAGE_OWNER_RESERVED   = 8,
+    PMM_PAGE_OWNER_INVALID    = 255
 } pmm_page_owner_t;
 
 struct limine_memmap_entry {
@@ -62,18 +49,18 @@ struct limine_kernel_address_request {
     struct limine_kernel_address_response *response;
 };
 
+
 int pmm_init(
     const struct limine_memmap_response *response,
     uint64_t kernel_physical_start,
-    uint64_t kernel_physical_end
+    uint64_t kernel_physical_end,
+    uint64_t hhdm_offset
 );
 
-/* Existing allocation interface. */
 uint64_t pmm_alloc_page(void);
-int pmm_free_page(uint64_t physical_address);
-
-/* Ownership-aware allocation interface. */
 uint64_t pmm_alloc_page_owned(pmm_page_owner_t owner);
+
+int pmm_free_page(uint64_t physical_address);
 int pmm_free_page_owned(
     uint64_t physical_address,
     pmm_page_owner_t expected_owner
@@ -90,7 +77,6 @@ int pmm_free_contiguous_pages(
     pmm_page_owner_t expected_owner
 );
 
-/* Ownership inspection and management. */
 pmm_page_owner_t pmm_get_page_owner(uint64_t physical_address);
 
 int pmm_set_page_owner(
@@ -99,6 +85,7 @@ int pmm_set_page_owner(
 );
 
 int pmm_is_page_allocated(uint64_t physical_address);
+
 int pmm_is_page_owned_by(
     uint64_t physical_address,
     pmm_page_owner_t owner
@@ -111,8 +98,11 @@ uint64_t pmm_get_free_pages(void);
 uint64_t pmm_get_allocation_count(void);
 uint64_t pmm_get_release_count(void);
 
-/* PMM diagnostic functions. */
 int pmm_is_managed_page(uint64_t physical_address);
 int pmm_is_reserved_page(uint64_t physical_address);
+
+uint64_t pmm_get_region_count(void);
+uint64_t pmm_get_highest_address(void);
+uint64_t pmm_get_metadata_bytes(void);
 
 #endif

@@ -3222,14 +3222,12 @@ static void shell_dispatch(int argc, char *argv[])
 
     else if (shell_equals(argv[0], "crypto")) {
         if (argc != 2) {
-            serial_write("Usage: crypto test | crypto hmac-test\n");
+            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
         else if (shell_equals(argv[1], "test")) {
             int result = sha256_self_test();
-
             serial_write("\n========== SHA-256 SELF-TEST ==========\n");
-
             if (result == 0) {
                 serial_write("[SHA-256] Empty input ........ PASS\n");
                 serial_write("[SHA-256] abc ............... PASS\n");
@@ -3239,35 +3237,39 @@ static void shell_dispatch(int argc, char *argv[])
                 serial_write("Results: FAILED\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
-
             serial_write("=======================================\n");
         }
         else if (shell_equals(argv[1], "hmac-test")) {
             int result = hmac_sha256_self_test();
-
             serial_write("\n========== HMAC-SHA256 SELF-TEST ==========\n");
-
             if (result == 0) {
-                serial_write("[RFC 4231] Test vector 1 .... PASS\n");
-                serial_write("[RFC 4231] Test vector 2 .... PASS\n");
-                serial_write("[RFC 4231] Test vector 3 .... PASS\n");
-                serial_write("[VERIFY] Valid digest ...... PASS\n");
-                serial_write("[VERIFY] Invalid digest .... PASS\n");
+                serial_write("[RFC 4231] Test vectors .... PASS\n");
                 serial_write("Results: 5 passed, 0 failed\n");
             } else {
-                serial_write("[HMAC-SHA256] Self-test ..... FAIL\n");
+                serial_write("[HMAC-SHA256] Self-test .... FAIL\n");
                 serial_write("Results: FAILED\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
-
+            serial_write("===========================================\n");
+        }
+        else if (shell_equals(argv[1], "hkdf-test")) {
+            int result = hkdf_sha256_self_test();
+            serial_write("\n========== HKDF-SHA256 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 5869] Test vector 1 .... PASS\n");
+                serial_write("Results: 1 passed, 0 failed\n");
+            } else {
+                serial_write("[RFC 5869] Test vector 1 .... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
             serial_write("===========================================\n");
         }
         else {
-            serial_write("Usage: crypto test | crypto hmac-test\n");
+            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
     }
-
 
     else if (shell_equals(argv[0], "rng")) {
         if (argc == 2 && shell_equals(argv[1], "status")) {
