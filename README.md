@@ -115,7 +115,7 @@ Before working on AngelOS, it is useful to understand the following:
 - **Architecture:** x86-64
 - **Primary language:** C
 - **Low-level language:** x86-64 Assembly
-- **Bootloader:** Limine
+- **Bootloader:** Limine *i plan to implement a custom bootloader later in development :)*
 - **Development environment:** Linux
 - **Virtual machine:** QEMU
 - **Build system:** Shell script
@@ -352,4 +352,4 @@ AngelOS is free and open-source software distributed under the **GNU General Pub
 You are free to study, modify, and redistribute the source code under the terms of the applicable GPL version.
 
 See the `LICENSE` file for the complete license text.
-For more inquiries or a possible collaborative offer, [contact me](mailto:angelic@national.shitposting.agency)
+For more inquiries or a possible collaborative offer, [contact me](mailto:837@memeware.net)
