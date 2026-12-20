@@ -581,7 +581,10 @@ static const char *shell_commands[] = {
     "date", "time", "memory", "echo", "alias",
     "unalias", "reboot", "shutdown",
     "crdir", "list", "sdir", "crf", "src",
-    "write", "rm", "pwd", "disk", "diskread", "aosinfo", "aoscheck",
+    "write", "rm", "pwd", "disk", "diskread", "diskwrite",
+    "diskinfo", "diskverify", "diskflush", "diskbench",
+    "partitions",
+    "aosinfo", "aoscheck",
     "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng", "crypto"
 };
 
@@ -691,7 +694,12 @@ static void shell_help(void)
     shell_fs_commands_help();
     serial_write("\nDisk commands:\n");
     serial_write("disk                 - List detected ATA disks\n");
-    serial_write("diskread <dev> <lba> - Read and hex-dump one sector\n");
+    serial_write("diskread <dev> <lba> - Read one sector\n");
+serial_write("diskinfo <dev> - Show disk information\n");
+serial_write("diskverify <dev> <lba> <count> - Test sector reads\n");
+serial_write("diskflush <dev> - Flush disk cache\n");
+serial_write("diskbench <dev> <lba> <count> - Read benchmark\n");
+    serial_write("partitions <dev> - List GPT partitions\n");
 
     serial_write("\nNetwork commands:\n");
     serial_write("callurl <host> [/path] - Fetch a webpage over HTTP\n");
@@ -1253,7 +1261,116 @@ static void shell_disk_list(void)
     serial_write("===============================\n\n");
 }
 
-static void shell_disk_read(uint32_t device_index, uint32_t lba)
+
+static int shell_parse_u64(const char *str, uint64_t *value)
+{
+    if (!str || !*str || !value)
+        return 0;
+
+    uint64_t result = 0;
+
+    for (const char *p = str; *p; p++) {
+        if (*p < '0' || *p > '9')
+            return 0;
+
+        uint64_t digit = (uint64_t)(*p - '0');
+
+        if (result > (UINT64_MAX - digit) / 10)
+            return 0;
+
+        result = result * 10 + digit;
+    }
+
+    *value = result;
+    return 1;
+}
+
+static void serial_write_u64(uint64_t value)
+{
+    char buffer[21];
+    int i = 0;
+
+    if (value == 0) {
+        serial_write_char('0');
+        return;
+    }
+
+    while (value > 0) {
+        buffer[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0)
+        serial_write_char(buffer[--i]);
+}
+
+
+static void shell_disk_write(uint32_t device_index, uint64_t lba,
+                             uint8_t value)
+{
+    const struct ata_device_info *device =
+        ata_get_device(device_index);
+
+    if (!device) {
+        serial_write("[DISKWRITE] Invalid device.\n");
+        return;
+    }
+
+    if (lba >= device->sectors) {
+        serial_write("[DISKWRITE] LBA is outside the device capacity.\n");
+        return;
+    }
+
+    if (lba >= 0x10000000ULL && !device->supports_lba48) {
+        serial_write("[DISKWRITE] Device does not support LBA48.\n");
+        return;
+    }
+
+    uint16_t expected[256];
+    uint16_t actual[256];
+
+    uint16_t pattern = (uint16_t)value |
+                       ((uint16_t)value << 8);
+
+    for (int i = 0; i < 256; i++) {
+        expected[i] = pattern;
+        actual[i] = 0;
+    }
+
+    serial_write("[DISKWRITE] Writing device ");
+    serial_write_u64((uint64_t)device_index);
+    serial_write(", LBA ");
+    serial_write_u64(lba);
+    serial_write("...\n");
+
+    if (!ata_write_sector_device64(
+            (uint8_t)device_index, lba, expected)) {
+        serial_write("[DISKWRITE] Write failed.\n");
+        return;
+    }
+
+    serial_write("[DISKWRITE] Reading sector back...\n");
+
+    if (!ata_read_sector_device64(
+            (uint8_t)device_index, lba, actual)) {
+        serial_write("[DISKWRITE] Read-back failed.\n");
+        return;
+    }
+
+    for (int i = 0; i < 256; i++) {
+        if (actual[i] != expected[i]) {
+            serial_write("[DISKWRITE] Verification FAILED at word ");
+            serial_write_u64((uint64_t)i);
+            serial_write(".\n");
+            return;
+        }
+    }
+
+    serial_write("[DISKWRITE] Write successful.\n");
+    serial_write("[DISKWRITE] Read-back verification PASSED.\n");
+}
+
+static void shell_disk_read(uint32_t device_index, uint64_t lba)
 {
     const struct ata_device_info *device = ata_get_device(device_index);
 
@@ -1262,7 +1379,7 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
         return;
     }
 
-    if (lba >= device->sectors || lba >= 0x10000000U) {
+    if (lba >= device->sectors) {
         serial_write("\n[ATA] LBA is outside the supported disk range.\n\n");
         return;
     }
@@ -1272,10 +1389,10 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
     serial_write("\n[ATA] Reading device ");
     serial_write_number(device_index);
     serial_write(", LBA ");
-    serial_write_number(lba);
+    serial_write_u64(lba);
     serial_write("...\n");
 
-    if (!ata_read_sector_device((uint8_t)device_index, lba, sector)) {
+    if (!ata_read_sector_device64((uint8_t)device_index, lba, sector)) {
         serial_write("[ATA] Sector read failed.\n\n");
         return;
     }
@@ -1298,9 +1415,327 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
     serial_write("[ATA] Sector read completed (read-only).\n\n");
 }
 
+
+/* =========================================
+   GPT PARTITION SUPPORT
+   ========================================= */
+
+static uint32_t gpt_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t gpt_u64(const uint8_t *p)
+{
+    return (uint64_t)gpt_u32(p) |
+           ((uint64_t)gpt_u32(p + 4) << 32);
+}
+
+static int gpt_guid_is_zero(const uint8_t *guid)
+{
+    for (uint32_t i = 0; i < 16; i++)
+        if (guid[i])
+            return 0;
+
+    return 1;
+}
+
+static void gpt_print_guid(const uint8_t *g)
+{
+    static const uint8_t order[16] = {
+        3, 2, 1, 0, 5, 4, 7, 6,
+        8, 9, 10, 11, 12, 13, 14, 15
+    };
+
+    for (uint32_t i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10)
+            serial_write_char('-');
+
+        serial_write_hex_byte(g[order[i]]);
+    }
+}
+
+static void shell_partitions(uint32_t device_index)
+{
+    const struct ata_device_info *device =
+        ata_get_device(device_index);
+
+    if (!device) {
+        serial_write("Invalid disk index.\n");
+        return;
+    }
+
+    uint16_t sector[256];
+
+    if (device->sectors < 2 ||
+        !ata_read_sector_device64((uint8_t)device_index, 1, sector)) {
+        serial_write("Unable to read GPT header.\n");
+        return;
+    }
+
+    const uint8_t *header = (const uint8_t *)sector;
+
+    if (header[0] != 'E' || header[1] != 'F' ||
+        header[2] != 'I' || header[3] != ' ' ||
+        header[4] != 'P' || header[5] != 'A' ||
+        header[6] != 'R' || header[7] != 'T') {
+        serial_write("No GPT header found on this disk.\n");
+        return;
+    }
+
+    uint32_t header_size = gpt_u32(header + 12);
+    uint64_t current_lba = gpt_u64(header + 24);
+    uint64_t entries_lba = gpt_u64(header + 72);
+    uint32_t entry_count = gpt_u32(header + 80);
+    uint32_t entry_size = gpt_u32(header + 84);
+
+    if (header_size < 92 || header_size > 512 ||
+        current_lba != 1 || entry_size != 128 ||
+        entry_count == 0 || entries_lba >= device->sectors) {
+        serial_write("GPT header contains unsupported or invalid fields.\n");
+        return;
+    }
+
+    uint32_t shown = entry_count;
+    if (shown > 128)
+        shown = 128;
+
+    uint64_t entry_sectors = ((uint64_t)shown * 128 + 511) / 512;
+
+    if (entry_sectors > device->sectors - entries_lba) {
+        serial_write("GPT partition table is outside disk bounds.\n");
+        return;
+    }
+
+    serial_write("\n========== GPT PARTITIONS ==========\n");
+    serial_write("Disk: ");
+    serial_write_u64(device_index);
+    serial_write("\nPartition entries: ");
+    serial_write_u64(entry_count);
+    serial_write("\n\n");
+
+    uint64_t cached_lba = UINT64_MAX;
+    uint32_t found = 0;
+
+    for (uint32_t i = 0; i < shown; i++) {
+        uint64_t table_lba = entries_lba + ((uint64_t)i / 4);
+
+        if (table_lba != cached_lba) {
+            if (!ata_read_sector_device64(
+                    (uint8_t)device_index, table_lba, sector)) {
+                serial_write("Failed reading GPT partition table.\n");
+                return;
+            }
+            cached_lba = table_lba;
+        }
+
+        const uint8_t *entry =
+            ((const uint8_t *)sector) + ((i % 4) * 128);
+
+        if (gpt_guid_is_zero(entry))
+            continue;
+
+        uint64_t first_lba = gpt_u64(entry + 32);
+        uint64_t last_lba = gpt_u64(entry + 40);
+
+        if (first_lba > last_lba || last_lba >= device->sectors) {
+            serial_write("Skipping invalid partition entry ");
+            serial_write_u64((uint64_t)i + 1);
+            serial_write(".\n");
+            continue;
+        }
+
+        serial_write("Partition ");
+        serial_write_u64((uint64_t)i + 1);
+        serial_write("\n  Type GUID: ");
+        gpt_print_guid(entry);
+        serial_write("\n  Unique GUID: ");
+        gpt_print_guid(entry + 16);
+        serial_write("\n  Name: ");
+
+        int has_name = 0;
+        for (uint32_t n = 0; n < 36; n++) {
+            uint16_t ch = (uint16_t)entry[56 + n * 2] |
+                          ((uint16_t)entry[57 + n * 2] << 8);
+
+            if (ch == 0)
+                break;
+
+            has_name = 1;
+            serial_write_char(ch >= 32 && ch <= 126
+                              ? (char)ch : '?');
+        }
+
+        if (!has_name)
+            serial_write("(unnamed)");
+
+        serial_write("\n  First LBA: ");
+        serial_write_u64(first_lba);
+        serial_write("\n  Last LBA: ");
+        serial_write_u64(last_lba);
+        serial_write("\n  Sectors: ");
+        serial_write_u64(last_lba - first_lba + 1);
+        serial_write("\n  Size: ");
+        serial_write_u64((last_lba - first_lba + 1) / 2048);
+        serial_write(" MiB\n\n");
+
+        found++;
+    }
+
+    serial_write("Partitions found: ");
+    serial_write_u64(found);
+    serial_write("\n");
+
+    if (entry_count > shown)
+        serial_write("Note: only the first 128 GPT entries were examined.\n");
+
+    serial_write("====================================\n");
+}
+
+
 /* =========================================
    ACPI SUPPORT
    ========================================= */
+
+
+static int shell_disk_range_valid(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    const struct ata_device_info *device =
+        ata_get_device(device_index);
+
+    if (!device || count == 0)
+        return 0;
+
+    if (lba >= device->sectors ||
+        (uint64_t)count > device->sectors - lba)
+        return 0;
+
+    if (lba + count > 0x10000000ULL &&
+        !device->supports_lba48)
+        return 0;
+
+    return 1;
+}
+
+static void shell_disk_info(uint32_t index)
+{
+    const struct ata_device_info *device = ata_get_device(index);
+
+    if (!device) {
+        serial_write("Invalid disk index.\n");
+        return;
+    }
+
+    serial_write("\n========== DISK INFORMATION ==========\n");
+    serial_write("Device: ");
+    serial_write_u64(index);
+    serial_write("\nModel: ");
+    serial_write(device->model);
+    serial_write("\nChannel: ");
+    serial_write_u64(device->channel);
+    serial_write("\nDrive: ");
+    serial_write_u64(device->drive);
+    serial_write("\nAddressing: ");
+    serial_write(device->supports_lba48 ? "LBA48" : "LBA28");
+    serial_write("\nSectors: ");
+    serial_write_u64(device->sectors);
+    serial_write("\nCapacity (bytes): ");
+    serial_write_u64(device->sectors * 512ULL);
+    serial_write("\n======================================\n");
+}
+
+static void shell_disk_verify(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    if (!shell_disk_range_valid(device_index, lba, count)) {
+        serial_write("Invalid disk or sector range.\n");
+        return;
+    }
+
+    uint16_t buffer[256];
+
+    serial_write("Verifying readable sectors...\n");
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (!ata_read_sector_device64(
+                (uint8_t)device_index, lba + i, buffer)) {
+            serial_write("READ FAILURE at LBA ");
+            serial_write_u64(lba + i);
+            serial_write("\n");
+            return;
+        }
+    }
+
+    serial_write("READ TEST PASSED. Sectors checked: ");
+    serial_write_u64(count);
+    serial_write("\n");
+}
+
+static void shell_disk_flush(uint32_t device_index)
+{
+    if (!ata_flush_cache_device((uint8_t)device_index)) {
+        serial_write("Disk cache flush failed.\n");
+        return;
+    }
+
+    serial_write("Disk cache flush successful.\n");
+}
+
+static void shell_disk_bench(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    if (!shell_disk_range_valid(device_index, lba, count)) {
+        serial_write("Invalid disk or sector range.\n");
+        return;
+    }
+
+    uint16_t buffer[256];
+
+    serial_write("Starting sequential read benchmark...\n");
+
+    uint64_t start = pit_get_ticks();
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (!ata_read_sector_device64(
+                (uint8_t)device_index, lba + i, buffer)) {
+            serial_write("Benchmark read failed at LBA ");
+            serial_write_u64(lba + i);
+            serial_write("\n");
+            return;
+        }
+    }
+
+    uint64_t elapsed = pit_get_ticks() - start;
+
+    if (elapsed == 0)
+        elapsed = 1;
+
+    uint64_t bytes = (uint64_t)count * 512ULL;
+    uint64_t rate_tenths =
+        (bytes * 1000ULL) / (elapsed * 1048576ULL);
+
+    serial_write("Benchmark complete.\nSectors: ");
+    serial_write_u64(count);
+    serial_write("\nBytes read: ");
+    serial_write_u64(bytes);
+    serial_write("\nElapsed ticks: ");
+    serial_write_u64(elapsed);
+    serial_write("\nApproximate throughput: ");
+    serial_write_u64(rate_tenths / 10);
+    serial_write(".");
+    serial_write_u64(rate_tenths % 10);
+    serial_write(" MiB/s\n");
+}
 
 struct acpi_rsdp {
     char signature[8];
@@ -3314,7 +3749,7 @@ static void shell_dispatch(int argc, char *argv[])
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("==================================================\\n");
-        }
+         }
         else if (shell_equals(argv[1], "hmac-test")) {
             int result = hmac_sha256_self_test();
             serial_write("\n========== HMAC-SHA256 SELF-TEST ==========\n");
@@ -4526,17 +4961,34 @@ static void shell_dispatch(int argc, char *argv[])
     else if (shell_equals(argv[0], "disk")) {
         shell_disk_list();
     }
-    else if (shell_equals(argv[0], "diskread")) {
+    else if (shell_equals(argv[0], "diskwrite")) {
+    uint32_t device_index = 0;
+    uint64_t lba = 0;
+    uint32_t byte_value = 0;
+
+    if (argc < 4 ||
+        !shell_parse_u32(argv[1], &device_index) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &byte_value) ||
+        device_index > 255 ||
+        byte_value > 255) {
+        serial_write("Usage: diskwrite <device> <LBA> <byte 0-255>\n");
+    } else {
+        shell_disk_write(device_index, lba, (uint8_t)byte_value);
+    }
+}
+
+else if (shell_equals(argv[0], "diskread")) {
         uint32_t device_index = 0;
-        uint32_t lba = 0;
+        uint64_t lba = 0;
 
         if (argc < 3 ||
             !shell_parse_u32(argv[1], &device_index) ||
-            !shell_parse_u32(argv[2], &lba) ||
+            !shell_parse_u64(argv[2], &lba) ||
             device_index > 255) {
 
             serial_write("\nUsage: diskread <device-index> <LBA>\n");
-            serial_write("Example: diskread 0 0\n\n");
+            serial_write("Example: diskread 1 268435456\n\n");
 
             shell_last_status = SHELL_STATUS_FAILURE;
         }
@@ -4545,7 +4997,68 @@ static void shell_dispatch(int argc, char *argv[])
         }
     }
 
-    /* Filesystem commands */
+    
+else if (shell_equals(argv[0], "diskinfo")) {
+    uint32_t device = 0;
+
+    if (argc != 2 || !shell_parse_u32(argv[1], &device)) {
+        serial_write("Usage: diskinfo <device>\n");
+    } else {
+        shell_disk_info(device);
+    }
+}
+else if (shell_equals(argv[0], "diskflush")) {
+    uint32_t device = 0;
+
+    if (argc != 2 || !shell_parse_u32(argv[1], &device) ||
+        device > 255) {
+        serial_write("Usage: diskflush <device>\n");
+    } else {
+        shell_disk_flush(device);
+    }
+}
+else if (shell_equals(argv[0], "diskverify")) {
+    uint32_t device = 0;
+    uint64_t lba = 0;
+    uint32_t count = 0;
+
+    if (argc != 4 ||
+        !shell_parse_u32(argv[1], &device) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &count) ||
+        device > 255 || count > 65536) {
+        serial_write("Usage: diskverify <device> <LBA> <count>\n");
+    } else {
+        shell_disk_verify(device, lba, count);
+    }
+}
+else if (shell_equals(argv[0], "diskbench")) {
+    uint32_t device = 0;
+    uint64_t lba = 0;
+    uint32_t count = 0;
+
+    if (argc != 4 ||
+        !shell_parse_u32(argv[1], &device) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &count) ||
+        device > 255 || count > 65536) {
+        serial_write("Usage: diskbench <device> <LBA> <count>\n");
+    } else {
+        shell_disk_bench(device, lba, count);
+    }
+}
+
+else if (shell_equals(argv[0], "partitions")) {
+    uint32_t device = 0;
+
+    if (argc != 2 || !shell_parse_u32(argv[1], &device)) {
+        serial_write("Usage: partitions <device>\n");
+    } else {
+        shell_partitions(device);
+    }
+}
+
+/* Filesystem commands */
 
     else if (shell_equals(argv[0], "crdir")) {
         shell_last_status =

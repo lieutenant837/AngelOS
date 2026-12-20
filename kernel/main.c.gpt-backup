@@ -31,9 +31,16 @@
 #include "net/driver_manager.h"
 #include "net/dhcp.h"
 #include "crypto/sha256.h"
+#include "crypto/sha512.h"
+#include "crypto/x25519.h"
+#include "crypto/ed25519.h"
+#include "crypto/cert.h"
 #include "crypto/hmac.h"
 #include "crypto/rng.h"
 #include "crypto/hkdf.h"
+#include "crypto/chacha20.h"
+#include "crypto/poly1305.h"
+#include "crypto/aead.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -574,8 +581,10 @@ static const char *shell_commands[] = {
     "date", "time", "memory", "echo", "alias",
     "unalias", "reboot", "shutdown",
     "crdir", "list", "sdir", "crf", "src",
-    "write", "rm", "pwd", "disk", "diskread", "aosinfo", "aoscheck",
-    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng"
+    "write", "rm", "pwd", "disk", "diskread", "diskwrite",
+    "diskinfo", "diskverify", "diskflush", "diskbench",
+    "aosinfo", "aoscheck",
+    "aostest", "aosload","aosunload", "aosloaded", "tree", "copy", "move", "net", "callurl", "rng", "crypto"
 };
 
 #define SHELL_COMMAND_COUNT \
@@ -655,7 +664,12 @@ static void shell_help(void)
     serial_write("clear      - Clear terminal\n");
     serial_write("info       - System information\n");
     serial_write("crypto test - Run cryptographic self-tests\\n");
+    serial_write("crypto sha512-test - Run SHA-512 known-answer tests\\n");
+    serial_write("crypto x25519-test - Run RFC 7748 key exchange tests\\n");
+    serial_write("crypto cert-test - Run AngelOS certificate tests\\n");
     serial_write("crypto hmac-test - Run HMAC-SHA256 self-tests\n");
+    serial_write("crypto poly1305-test - Run Poly1305 RFC self-tests\n");
+    serial_write("crypto aead-test - Run ChaCha20-Poly1305 AEAD tests\n");
     serial_write("rng status - Show secure RNG status\n");
     serial_write("rng test   - Run HMAC-DRBG known-answer tests\n");
     serial_write("rng bytes N - Generate 1-64 secure random bytes\n");
@@ -679,7 +693,11 @@ static void shell_help(void)
     shell_fs_commands_help();
     serial_write("\nDisk commands:\n");
     serial_write("disk                 - List detected ATA disks\n");
-    serial_write("diskread <dev> <lba> - Read and hex-dump one sector\n");
+    serial_write("diskread <dev> <lba> - Read one sector\n");
+serial_write("diskinfo <dev> - Show disk information\n");
+serial_write("diskverify <dev> <lba> <count> - Test sector reads\n");
+serial_write("diskflush <dev> - Flush disk cache\n");
+serial_write("diskbench <dev> <lba> <count> - Read benchmark\n");
 
     serial_write("\nNetwork commands:\n");
     serial_write("callurl <host> [/path] - Fetch a webpage over HTTP\n");
@@ -1241,7 +1259,116 @@ static void shell_disk_list(void)
     serial_write("===============================\n\n");
 }
 
-static void shell_disk_read(uint32_t device_index, uint32_t lba)
+
+static int shell_parse_u64(const char *str, uint64_t *value)
+{
+    if (!str || !*str || !value)
+        return 0;
+
+    uint64_t result = 0;
+
+    for (const char *p = str; *p; p++) {
+        if (*p < '0' || *p > '9')
+            return 0;
+
+        uint64_t digit = (uint64_t)(*p - '0');
+
+        if (result > (UINT64_MAX - digit) / 10)
+            return 0;
+
+        result = result * 10 + digit;
+    }
+
+    *value = result;
+    return 1;
+}
+
+static void serial_write_u64(uint64_t value)
+{
+    char buffer[21];
+    int i = 0;
+
+    if (value == 0) {
+        serial_write_char('0');
+        return;
+    }
+
+    while (value > 0) {
+        buffer[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0)
+        serial_write_char(buffer[--i]);
+}
+
+
+static void shell_disk_write(uint32_t device_index, uint64_t lba,
+                             uint8_t value)
+{
+    const struct ata_device_info *device =
+        ata_get_device(device_index);
+
+    if (!device) {
+        serial_write("[DISKWRITE] Invalid device.\n");
+        return;
+    }
+
+    if (lba >= device->sectors) {
+        serial_write("[DISKWRITE] LBA is outside the device capacity.\n");
+        return;
+    }
+
+    if (lba >= 0x10000000ULL && !device->supports_lba48) {
+        serial_write("[DISKWRITE] Device does not support LBA48.\n");
+        return;
+    }
+
+    uint16_t expected[256];
+    uint16_t actual[256];
+
+    uint16_t pattern = (uint16_t)value |
+                       ((uint16_t)value << 8);
+
+    for (int i = 0; i < 256; i++) {
+        expected[i] = pattern;
+        actual[i] = 0;
+    }
+
+    serial_write("[DISKWRITE] Writing device ");
+    serial_write_u64((uint64_t)device_index);
+    serial_write(", LBA ");
+    serial_write_u64(lba);
+    serial_write("...\n");
+
+    if (!ata_write_sector_device64(
+            (uint8_t)device_index, lba, expected)) {
+        serial_write("[DISKWRITE] Write failed.\n");
+        return;
+    }
+
+    serial_write("[DISKWRITE] Reading sector back...\n");
+
+    if (!ata_read_sector_device64(
+            (uint8_t)device_index, lba, actual)) {
+        serial_write("[DISKWRITE] Read-back failed.\n");
+        return;
+    }
+
+    for (int i = 0; i < 256; i++) {
+        if (actual[i] != expected[i]) {
+            serial_write("[DISKWRITE] Verification FAILED at word ");
+            serial_write_u64((uint64_t)i);
+            serial_write(".\n");
+            return;
+        }
+    }
+
+    serial_write("[DISKWRITE] Write successful.\n");
+    serial_write("[DISKWRITE] Read-back verification PASSED.\n");
+}
+
+static void shell_disk_read(uint32_t device_index, uint64_t lba)
 {
     const struct ata_device_info *device = ata_get_device(device_index);
 
@@ -1250,7 +1377,7 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
         return;
     }
 
-    if (lba >= device->sectors || lba >= 0x10000000U) {
+    if (lba >= device->sectors) {
         serial_write("\n[ATA] LBA is outside the supported disk range.\n\n");
         return;
     }
@@ -1260,10 +1387,10 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
     serial_write("\n[ATA] Reading device ");
     serial_write_number(device_index);
     serial_write(", LBA ");
-    serial_write_number(lba);
+    serial_write_u64(lba);
     serial_write("...\n");
 
-    if (!ata_read_sector_device((uint8_t)device_index, lba, sector)) {
+    if (!ata_read_sector_device64((uint8_t)device_index, lba, sector)) {
         serial_write("[ATA] Sector read failed.\n\n");
         return;
     }
@@ -1289,6 +1416,143 @@ static void shell_disk_read(uint32_t device_index, uint32_t lba)
 /* =========================================
    ACPI SUPPORT
    ========================================= */
+
+
+static int shell_disk_range_valid(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    const struct ata_device_info *device =
+        ata_get_device(device_index);
+
+    if (!device || count == 0)
+        return 0;
+
+    if (lba >= device->sectors ||
+        (uint64_t)count > device->sectors - lba)
+        return 0;
+
+    if (lba + count > 0x10000000ULL &&
+        !device->supports_lba48)
+        return 0;
+
+    return 1;
+}
+
+static void shell_disk_info(uint32_t index)
+{
+    const struct ata_device_info *device = ata_get_device(index);
+
+    if (!device) {
+        serial_write("Invalid disk index.\n");
+        return;
+    }
+
+    serial_write("\n========== DISK INFORMATION ==========\n");
+    serial_write("Device: ");
+    serial_write_u64(index);
+    serial_write("\nModel: ");
+    serial_write(device->model);
+    serial_write("\nChannel: ");
+    serial_write_u64(device->channel);
+    serial_write("\nDrive: ");
+    serial_write_u64(device->drive);
+    serial_write("\nAddressing: ");
+    serial_write(device->supports_lba48 ? "LBA48" : "LBA28");
+    serial_write("\nSectors: ");
+    serial_write_u64(device->sectors);
+    serial_write("\nCapacity (bytes): ");
+    serial_write_u64(device->sectors * 512ULL);
+    serial_write("\n======================================\n");
+}
+
+static void shell_disk_verify(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    if (!shell_disk_range_valid(device_index, lba, count)) {
+        serial_write("Invalid disk or sector range.\n");
+        return;
+    }
+
+    uint16_t buffer[256];
+
+    serial_write("Verifying readable sectors...\n");
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (!ata_read_sector_device64(
+                (uint8_t)device_index, lba + i, buffer)) {
+            serial_write("READ FAILURE at LBA ");
+            serial_write_u64(lba + i);
+            serial_write("\n");
+            return;
+        }
+    }
+
+    serial_write("READ TEST PASSED. Sectors checked: ");
+    serial_write_u64(count);
+    serial_write("\n");
+}
+
+static void shell_disk_flush(uint32_t device_index)
+{
+    if (!ata_flush_cache_device((uint8_t)device_index)) {
+        serial_write("Disk cache flush failed.\n");
+        return;
+    }
+
+    serial_write("Disk cache flush successful.\n");
+}
+
+static void shell_disk_bench(
+    uint32_t device_index,
+    uint64_t lba,
+    uint32_t count)
+{
+    if (!shell_disk_range_valid(device_index, lba, count)) {
+        serial_write("Invalid disk or sector range.\n");
+        return;
+    }
+
+    uint16_t buffer[256];
+
+    serial_write("Starting sequential read benchmark...\n");
+
+    uint64_t start = pit_get_ticks();
+
+    for (uint32_t i = 0; i < count; i++) {
+        if (!ata_read_sector_device64(
+                (uint8_t)device_index, lba + i, buffer)) {
+            serial_write("Benchmark read failed at LBA ");
+            serial_write_u64(lba + i);
+            serial_write("\n");
+            return;
+        }
+    }
+
+    uint64_t elapsed = pit_get_ticks() - start;
+
+    if (elapsed == 0)
+        elapsed = 1;
+
+    uint64_t bytes = (uint64_t)count * 512ULL;
+    uint64_t rate_tenths =
+        (bytes * 1000ULL) / (elapsed * 1048576ULL);
+
+    serial_write("Benchmark complete.\nSectors: ");
+    serial_write_u64(count);
+    serial_write("\nBytes read: ");
+    serial_write_u64(bytes);
+    serial_write("\nElapsed ticks: ");
+    serial_write_u64(elapsed);
+    serial_write("\nApproximate throughput: ");
+    serial_write_u64(rate_tenths / 10);
+    serial_write(".");
+    serial_write_u64(rate_tenths % 10);
+    serial_write(" MiB/s\n");
+}
 
 struct acpi_rsdp {
     char signature[8];
@@ -3222,23 +3486,87 @@ static void shell_dispatch(int argc, char *argv[])
 
     else if (shell_equals(argv[0], "crypto")) {
         if (argc != 2) {
-            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            serial_write("Usage: crypto test | crypto sha512-test | crypto x25519-test | crypto ed25519-test | crypto cert-test | crypto hmac-test | crypto hkdf-test | crypto chacha-test | crypto poly1305-test | crypto aead-test\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
         else if (shell_equals(argv[1], "test")) {
             int result = sha256_self_test();
             serial_write("\n========== SHA-256 SELF-TEST ==========\n");
             if (result == 0) {
-                serial_write("[SHA-256] Empty input ........ PASS\n");
-                serial_write("[SHA-256] abc ............... PASS\n");
+                serial_write("[SHA-256] Tests ............ PASS\n");
                 serial_write("Results: 2 passed, 0 failed\n");
             } else {
-                serial_write("[SHA-256] Self-test .......... FAIL\n");
-                serial_write("Results: FAILED\n");
+                serial_write("[SHA-256] Tests ............ FAIL\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("=======================================\n");
         }
+        else if (shell_equals(argv[1], "sha512-test")) {
+            int result = sha512_self_test();
+            serial_write("\\n========== SHA-512 SELF-TEST ==========\\n");
+            if (result == 0) {
+                serial_write("[SHA-512] Empty input ........ PASS\\n");
+                serial_write("[SHA-512] abc vector ......... PASS\\n");
+                serial_write("[SHA-512] Streaming update ... PASS\\n");
+                serial_write("Results: 3 passed, 0 failed\\n");
+            } else {
+                serial_write("[SHA-512] Self-test .......... FAIL\\n");
+                serial_write("Results: FAILED\\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("=======================================\\n");
+        }
+        else if (shell_equals(argv[1], "x25519-test")) {
+            int result = x25519_self_test();
+            serial_write("\n========== X25519 SELF-TEST (RFC 7748) ==========\n");
+            if (result == 0) {
+                serial_write("[X25519] Alice public key ...... PASS\n");
+                serial_write("[X25519] Bob public key ........ PASS\n");
+                serial_write("[X25519] Shared secret .......... PASS\n");
+                serial_write("[X25519] Low-order rejection .... PASS\n");
+                serial_write("Results: 4 passed, 0 failed\n");
+            } else {
+                serial_write("[X25519] RFC 7748 tests ......... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
+        else if (shell_equals(argv[1], "ed25519-test")) {
+            int result = ed25519_self_test();
+            serial_write("\n========== ED25519 SELF-TEST (RFC 8032) ==========\n");
+            if (result == 0) {
+                serial_write("[Ed25519] Public-key vectors .... PASS\n");
+                serial_write("[Ed25519] Signature vectors ...... PASS\n");
+                serial_write("[Ed25519] Valid signature verify . PASS\n");
+                serial_write("[Ed25519] Tamper rejection ....... PASS\n");
+                serial_write("[Ed25519] Invalid key/scalar ..... PASS\n");
+                serial_write("Results: 5 passed, 0 failed\n");
+            } else {
+                serial_write("[Ed25519] RFC 8032 tests ......... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
+        else if (shell_equals(argv[1], "cert-test")) {
+            int result = aos_cert_self_test();
+            serial_write("\\n========== ANGELOS CERTIFICATE SELF-TEST ==========\\n");
+            if (result == 0) {
+                serial_write("[AOS-CERT] Certificate issuance .... PASS\\n");
+                serial_write("[AOS-CERT] Trusted issuer check ..... PASS\\n");
+                serial_write("[AOS-CERT] Signature verification .. PASS\\n");
+                serial_write("[AOS-CERT] Validity period .......... PASS\\n");
+                serial_write("[AOS-CERT] Identity match .......... PASS\\n");
+                serial_write("[AOS-CERT] Tamper rejection ......... PASS\\n");
+                serial_write("Results: 6 passed, 0 failed\\n");
+            } else {
+                serial_write("[AOS-CERT] Self-test ............... FAIL\\n");
+                serial_write("Results: FAILED\\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("==================================================\\n");
+         }
         else if (shell_equals(argv[1], "hmac-test")) {
             int result = hmac_sha256_self_test();
             serial_write("\n========== HMAC-SHA256 SELF-TEST ==========\n");
@@ -3246,8 +3574,7 @@ static void shell_dispatch(int argc, char *argv[])
                 serial_write("[RFC 4231] Test vectors .... PASS\n");
                 serial_write("Results: 5 passed, 0 failed\n");
             } else {
-                serial_write("[HMAC-SHA256] Self-test .... FAIL\n");
-                serial_write("Results: FAILED\n");
+                serial_write("[HMAC-SHA256] Tests ........ FAIL\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("===========================================\n");
@@ -3260,13 +3587,54 @@ static void shell_dispatch(int argc, char *argv[])
                 serial_write("Results: 1 passed, 0 failed\n");
             } else {
                 serial_write("[RFC 5869] Test vector 1 .... FAIL\n");
-                serial_write("Results: FAILED\n");
                 shell_last_status = SHELL_STATUS_FAILURE;
             }
             serial_write("===========================================\n");
         }
+        else if (shell_equals(argv[1], "chacha-test")) {
+            int result = chacha20_self_test();
+            serial_write("\n========== CHACHA20 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 8439] Block function ... PASS\n");
+                serial_write("[ChaCha20] Round trip ........ PASS\n");
+                serial_write("Results: 2 passed, 0 failed\n");
+            } else {
+                serial_write("[ChaCha20] Self-test ........ FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("========================================\n");
+        }
+        else if (shell_equals(argv[1], "poly1305-test")) {
+            int result = poly1305_self_test();
+            serial_write("\n========== POLY1305 SELF-TEST ==========\n");
+            if (result == 0) {
+                serial_write("[RFC 8439] Test vectors ... PASS\n");
+                serial_write("[Poly1305] Empty message ... PASS\n");
+                serial_write("[Poly1305] Verify negative . PASS\n");
+                serial_write("Results: 3 passed, 0 failed\n");
+            } else {
+                serial_write("[Poly1305] Self-test ..... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("=======================================\n");
+        }
+        else if (shell_equals(argv[1], "aead-test")) {
+            int result = chacha20_poly1305_self_test();
+            serial_write("\n========== CHACHA20-POLY1305 AEAD TEST =========\n");
+            if (result == 0) {
+                serial_write("[ChaCha20-Poly1305] Self-tests ... PASS\n");
+                serial_write("Results: PASS\n");
+            } else {
+                serial_write("[ChaCha20-Poly1305] Self-tests ... FAIL\n");
+                serial_write("Results: FAILED\n");
+                shell_last_status = SHELL_STATUS_FAILURE;
+            }
+            serial_write("===============================================\n");
+        }
         else {
-            serial_write("Usage: crypto test | crypto hmac-test | crypto hkdf-test\n");
+            serial_write("Unknown crypto test command.\n");
             shell_last_status = SHELL_STATUS_FAILURE;
         }
     }
@@ -4410,17 +4778,34 @@ static void shell_dispatch(int argc, char *argv[])
     else if (shell_equals(argv[0], "disk")) {
         shell_disk_list();
     }
-    else if (shell_equals(argv[0], "diskread")) {
+    else if (shell_equals(argv[0], "diskwrite")) {
+    uint32_t device_index = 0;
+    uint64_t lba = 0;
+    uint32_t byte_value = 0;
+
+    if (argc < 4 ||
+        !shell_parse_u32(argv[1], &device_index) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &byte_value) ||
+        device_index > 255 ||
+        byte_value > 255) {
+        serial_write("Usage: diskwrite <device> <LBA> <byte 0-255>\n");
+    } else {
+        shell_disk_write(device_index, lba, (uint8_t)byte_value);
+    }
+}
+
+else if (shell_equals(argv[0], "diskread")) {
         uint32_t device_index = 0;
-        uint32_t lba = 0;
+        uint64_t lba = 0;
 
         if (argc < 3 ||
             !shell_parse_u32(argv[1], &device_index) ||
-            !shell_parse_u32(argv[2], &lba) ||
+            !shell_parse_u64(argv[2], &lba) ||
             device_index > 255) {
 
             serial_write("\nUsage: diskread <device-index> <LBA>\n");
-            serial_write("Example: diskread 0 0\n\n");
+            serial_write("Example: diskread 1 268435456\n\n");
 
             shell_last_status = SHELL_STATUS_FAILURE;
         }
@@ -4429,7 +4814,58 @@ static void shell_dispatch(int argc, char *argv[])
         }
     }
 
-    /* Filesystem commands */
+    
+else if (shell_equals(argv[0], "diskinfo")) {
+    uint32_t device = 0;
+
+    if (argc != 2 || !shell_parse_u32(argv[1], &device)) {
+        serial_write("Usage: diskinfo <device>\n");
+    } else {
+        shell_disk_info(device);
+    }
+}
+else if (shell_equals(argv[0], "diskflush")) {
+    uint32_t device = 0;
+
+    if (argc != 2 || !shell_parse_u32(argv[1], &device) ||
+        device > 255) {
+        serial_write("Usage: diskflush <device>\n");
+    } else {
+        shell_disk_flush(device);
+    }
+}
+else if (shell_equals(argv[0], "diskverify")) {
+    uint32_t device = 0;
+    uint64_t lba = 0;
+    uint32_t count = 0;
+
+    if (argc != 4 ||
+        !shell_parse_u32(argv[1], &device) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &count) ||
+        device > 255 || count > 65536) {
+        serial_write("Usage: diskverify <device> <LBA> <count>\n");
+    } else {
+        shell_disk_verify(device, lba, count);
+    }
+}
+else if (shell_equals(argv[0], "diskbench")) {
+    uint32_t device = 0;
+    uint64_t lba = 0;
+    uint32_t count = 0;
+
+    if (argc != 4 ||
+        !shell_parse_u32(argv[1], &device) ||
+        !shell_parse_u64(argv[2], &lba) ||
+        !shell_parse_u32(argv[3], &count) ||
+        device > 255 || count > 65536) {
+        serial_write("Usage: diskbench <device> <LBA> <count>\n");
+    } else {
+        shell_disk_bench(device, lba, count);
+    }
+}
+
+/* Filesystem commands */
 
     else if (shell_equals(argv[0], "crdir")) {
         shell_last_status =
@@ -5099,15 +5535,25 @@ void kernel_main(void)
        ===================================== */
 
     if (!pmm_init(
-        memmap_request.response,
-        kernel_physical_start,
-        kernel_physical_end
-    )) {
+    memmap_request.response,
+    kernel_physical_start,
+    kernel_physical_end,
+    hhdm_request.response->offset
+)) {
         serial_write("[ERROR] PMM initialization failed.\n");
         kernel_halt();
     }
 
     serial_write("[PMM] Physical memory manager initialized.\n");
+    serial_write("[PMM] Managed regions: ");
+    serial_write_hex(pmm_get_region_count());
+    serial_write("\n");
+    serial_write("[PMM] Highest managed address: ");
+    serial_write_hex(pmm_get_highest_address());
+    serial_write("\n");
+    serial_write("[PMM] Metadata bytes: ");
+    serial_write_hex(pmm_get_metadata_bytes());
+    serial_write("\n");
 
     serial_write("\n========== MEMORY STATISTICS ==========\n");
 
@@ -5154,22 +5600,22 @@ void kernel_main(void)
     uint64_t kernel_page =
         kernel_physical_start & ~(PMM_PAGE_SIZE - 1);
 
-    if (!pmm_is_reserved_page(kernel_page)) {
-        serial_write("[ERROR] Kernel page is not marked reserved!\n");
-        kernel_halt();
-    }
-
-    serial_write("[PMM] Kernel page reservation verified.\n");
-
     if (pmm_is_managed_page(kernel_page)) {
-        if (pmm_free_page(kernel_page)) {
-            serial_write("[ERROR] Reserved kernel page was freed!\n");
+        if (!pmm_is_reserved_page(kernel_page)) {
+            serial_write("[ERROR] Managed kernel page is not reserved!\\n");
             kernel_halt();
         }
 
-        serial_write("[PMM] Kernel page cannot be released.\n");
+        serial_write("[PMM] Kernel page reservation verified.\\n");
+
+        if (pmm_free_page(kernel_page)) {
+            serial_write("[ERROR] Reserved kernel page was freed!\\n");
+            kernel_halt();
+        }
+
+        serial_write("[PMM] Kernel page cannot be released.\\n");
     } else {
-        serial_write("[PMM] Kernel page is outside managed memory.\n");
+        serial_write("[PMM] Kernel page is outside managed memory.\\n");
     }
 
     /* =====================================
