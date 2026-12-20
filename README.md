@@ -80,6 +80,7 @@ AngelOS is actively developed. The following components are implemented or being
 - PS/2 keyboard input
 - ATA disk access
 - RTL8139 Ethernet support
+- Intel E1000 Support
 
 ### Storage
 
